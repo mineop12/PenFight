@@ -60,6 +60,8 @@ export interface SceneCallbacks {
     p2Off: boolean;
     collisionsThisTurn: number;
     hardestFlickPower: number;
+    shotSlot: PlayerSlot | null;
+    shotSeq: number;
   }) => void;
   onCollisionEffect?: (intensity: number) => void;
   onAimReadout?: (readout: AimReadoutState) => void;
@@ -172,6 +174,8 @@ export class PenFight3DScene {
   private activeTurn: PlayerSlot = 'p1';
   private canControl: Record<PlayerSlot, boolean> = { p1: true, p2: false };
   private isResolving = false;
+  private resolvingSlot: PlayerSlot | null = null;
+  private resolvingSeq = 0;
   private isPausedSim = false;
   private settleFrames = 0;
   private turnElapsedMs = 0;
@@ -777,6 +781,8 @@ export class PenFight3DScene {
   public loadRound(cfg: RoundLoadConfig): void {
     this.clearPens();
     this.isResolving = false;
+    this.resolvingSlot = null;
+    this.resolvingSeq = 0;
     this.cancelDrag();
     soundEngine.updateDeskSlide(0);
     this.physicsAccumulatorMs = 0;
@@ -807,6 +813,15 @@ export class PenFight3DScene {
   }
 
   public syncPenStates(states: { p1: PenPhysicsState; p2: PenPhysicsState }): void {
+    // Authoritative snapshot sync supersedes any in-progress remote replay simulation
+    this.isResolving = false;
+    this.resolvingSlot = null;
+    this.resolvingSeq = 0;
+    this.physicsAccumulatorMs = 0;
+    this.settleFrames = 0;
+    this.turnElapsedMs = 0;
+    soundEngine.updateDeskSlide(0);
+
     (['p1', 'p2'] as PlayerSlot[]).forEach((slot) => {
       const actor = this.pens[slot];
       const st = states[slot];
@@ -861,14 +876,17 @@ export class PenFight3DScene {
     };
   }
 
-  public executeShot(slot: PlayerSlot, impulse: FlickImpulse): void {
+  public executeShot(slot: PlayerSlot, impulse: FlickImpulse, shotSeq = 0): void {
     const actor = this.pens[slot];
     if (!actor || actor.fellOff) return;
 
+    this.cancelDrag();
     Matter.Body.setVelocity(actor.body, { x: impulse.vx, y: impulse.vy });
     Matter.Body.setAngularVelocity(actor.body, impulse.spin);
 
     this.isResolving = true;
+    this.resolvingSlot = slot;
+    this.resolvingSeq = shotSeq;
     this.physicsAccumulatorMs = 0;
     this.settleFrames = 0;
     this.turnElapsedMs = 0;
@@ -1438,7 +1456,11 @@ export class PenFight3DScene {
         Matter.Body.setVelocity(p2.body, { x: 0, y: 0 });
         Matter.Body.setAngularVelocity(p2.body, 0);
       }
+      const shotSlot = this.resolvingSlot;
+      const shotSeq = this.resolvingSeq;
       this.isResolving = false;
+      this.resolvingSlot = null;
+      this.resolvingSeq = 0;
       soundEngine.updateDeskSlide(0);
       this.callbacks.onTurnSettled({
         penStates: this.getCurrentPenStates(),
@@ -1446,6 +1468,8 @@ export class PenFight3DScene {
         p2Off: p2.fellOff,
         collisionsThisTurn: this.collisionsThisTurn,
         hardestFlickPower: this.hardestFlickPower,
+        shotSlot,
+        shotSeq,
       });
     }
   }

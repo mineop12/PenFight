@@ -269,6 +269,61 @@ export function validateOnlineTurnMove(
 }
 
 /**
+ * Guards local online flick input so a player cannot fire twice while a shot or turn commit is in flight.
+ */
+export function canExecuteOnlineLocalFlick(params: {
+  room: Pick<RoomState, 'status' | 'phase' | 'turn'> | null;
+  localSlot: PlayerSlot;
+  flickSlot: PlayerSlot;
+  actionLocked: boolean;
+}): boolean {
+  const { room, localSlot, flickSlot, actionLocked } = params;
+  if (!room || actionLocked) return false;
+  if (room.status !== 'playing' || room.phase !== 'aiming') return false;
+  if (flickSlot !== localSlot || room.turn !== localSlot) return false;
+  return true;
+}
+
+/**
+ * Ensures only the authoritative active shooter commits a resolving shot, and never twice for the same turnSeq
+ * or after the server has already transitioned back to aiming/round_over.
+ */
+export function shouldCommitOnlineTurnSettlement(params: {
+  room: Pick<RoomState, 'status' | 'phase' | 'turn' | 'turnSeq' | 'lastShot'> | null;
+  localSlot: PlayerSlot;
+  settledShotSlot: PlayerSlot | null;
+  settledShotSeq: number;
+  lastCommittedSeq: number;
+  confirmedLocalShotSeq?: number;
+}): boolean {
+  const {
+    room,
+    localSlot,
+    settledShotSlot,
+    settledShotSeq,
+    lastCommittedSeq,
+    confirmedLocalShotSeq = 0,
+  } = params;
+  if (!room) return false;
+  if (room.status !== 'playing') return false;
+  if (room.turn !== localSlot) return false;
+  if (settledShotSlot !== null && settledShotSlot !== localSlot) return false;
+
+  const isConfirmedPendingEcho =
+    confirmedLocalShotSeq > 0 &&
+    settledShotSeq === confirmedLocalShotSeq &&
+    room.phase === 'aiming' &&
+    room.turnSeq === confirmedLocalShotSeq - 1;
+
+  if (room.phase !== 'resolving' && !isConfirmedPendingEcho) return false;
+  if (room.phase === 'resolving' && room.lastShot && room.lastShot.by !== localSlot) return false;
+
+  const effectiveSeq = settledShotSeq > 0 ? settledShotSeq : room.turnSeq;
+  if (effectiveSeq <= 0 || effectiveSeq <= lastCommittedSeq) return false;
+  return true;
+}
+
+/**
  * Tactical CPU opponent shot calculator for Practice Mode.
  * Computes cut-shot knockout vectors toward the player's closest desk edge,
  * estimates stopping distance against desk friction, avoids reckless self-KOs,

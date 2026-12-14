@@ -12,11 +12,13 @@ import { PauseModal } from './components/PauseModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { computeUnlockedPens, getPenById } from './game/pens';
 import {
+  canExecuteOnlineLocalFlick,
   computeCpuShot,
   getInitialPenStates,
   getTargetWinsForFormat,
   isValidRoomCodeFormat,
   resolveTurnOutcome,
+  shouldCommitOnlineTurnSettlement,
 } from './game/rules';
 import { soundEngine } from './game/sound';
 import type { PenFight3DScene, RoundLoadConfig, SceneCallbacks } from './game/PenFight3DScene';
@@ -125,6 +127,14 @@ export default function App() {
   // Three.js 3D arena imperative refs
   const sceneRef = useRef<PenFight3DScene | null>(null);
   const lastAppliedOnlineShotSeqRef = useRef<number>(0);
+  const lastSettledOnlineShotSeqRef = useRef<number>(0);
+  const lastSyncedAimKeyRef = useRef<string>('');
+  const onlineActionLockedRef = useRef<boolean>(false);
+  const pendingOnlineShotRef = useRef<{
+    seq: number;
+    slot: PlayerSlot;
+    promise: Promise<boolean>;
+  } | null>(null);
   const lastSeenReactionSeqRef = useRef<number>(0);
   const matchmakingHandleRef = useRef<RankedMatchmakingHandle | null>(null);
   const settledClaimKeyRef = useRef<string>('');
@@ -449,6 +459,11 @@ export default function App() {
 
         // State transitions driven by real-time cloud room
         if (room.status === 'waiting') {
+          lastAppliedOnlineShotSeqRef.current = 0;
+          lastSettledOnlineShotSeqRef.current = 0;
+          lastSyncedAimKeyRef.current = '';
+          onlineActionLockedRef.current = false;
+          pendingOnlineShotRef.current = null;
           if (shellStateRef.current !== 'waiting') {
             setShellState('waiting');
           }
@@ -469,19 +484,36 @@ export default function App() {
         }
 
         if (room.status === 'playing') {
-          if (shellStateRef.current !== 'playing' && shellStateRef.current !== 'paused') {
-            soundEngine.startAmbience();
+          const isEnteringMatch =
+            shellStateRef.current !== 'playing' && shellStateRef.current !== 'paused';
+          const isRematchReset =
+            room.turnSeq === 0 &&
+            (lastSettledOnlineShotSeqRef.current > 0 || lastAppliedOnlineShotSeqRef.current > 0);
+
+          if (isEnteringMatch || isRematchReset) {
+            if (isEnteringMatch) {
+              soundEngine.startAmbience();
+              setRankedSettlement(null);
+              setRankedSettling(false);
+              setMatchSessionKey((k) => k + 1);
+              setShellState('playing');
+            }
             lastAppliedOnlineShotSeqRef.current = room.lastShot?.seq ?? 0;
+            lastSettledOnlineShotSeqRef.current = 0;
+            lastSyncedAimKeyRef.current = '';
+            onlineActionLockedRef.current = false;
+            pendingOnlineShotRef.current = null;
             setRoundBanner(null);
-            setRankedSettlement(null);
-            setRankedSettling(false);
-            setMatchSessionKey((k) => k + 1);
-            setShellState('playing');
           }
 
           const scene = sceneRef.current;
           if (scene) {
-            scene.setTurnAndPermissions(room.turn, onlineSlot === 'p1', onlineSlot === 'p2');
+            const allowControls = room.phase === 'aiming' && !onlineActionLockedRef.current;
+            scene.setTurnAndPermissions(
+              room.turn,
+              allowControls && onlineSlot === 'p1',
+              allowControls && onlineSlot === 'p2'
+            );
 
             // Apply incoming shot from opponent (or own confirmed shot) exactly once per turnSeq
             if (
@@ -489,17 +521,27 @@ export default function App() {
               room.lastShot &&
               room.lastShot.seq > lastAppliedOnlineShotSeqRef.current
             ) {
+              lastSyncedAimKeyRef.current = '';
               lastAppliedOnlineShotSeqRef.current = room.lastShot.seq;
-              scene.executeShot(room.lastShot.by, room.lastShot);
+              scene.executeShot(room.lastShot.by, room.lastShot, room.lastShot.seq);
             } else if (room.phase === 'aiming') {
-              // Sync canonical settled positions between turns & round resets
-              scene.syncPenStates(room.penStates);
+              // Sync canonical settled positions once per aiming turn/round (ignore heartbeats & emojis)
+              const aimKey = `${room.matchNumber || 1}_${room.roundNumber}_${room.turnSeq}_${room.turn}`;
+              if (lastSyncedAimKeyRef.current !== aimKey) {
+                lastSyncedAimKeyRef.current = aimKey;
+                scene.syncPenStates(room.penStates);
+              }
+            } else {
+              lastSyncedAimKeyRef.current = '';
             }
           }
           return;
         }
 
         if (room.status === 'finished' && room.winner) {
+          onlineActionLockedRef.current = false;
+          pendingOnlineShotRef.current = null;
+          lastSyncedAimKeyRef.current = '';
           if (shellStateRef.current !== 'gameover') {
             const won = room.winner === onlineSlot;
             if (won) soundEngine.playVictoryBell();
@@ -603,14 +645,51 @@ export default function App() {
     onLocalFlick: (slot: PlayerSlot, impulse: FlickImpulse) => {
       const room = onlineRoomRef.current;
       if (room && room.status === 'playing') {
-        // Real Online Multiplayer move submission
-        lastAppliedOnlineShotSeqRef.current = room.turnSeq + 1;
-        sceneRef.current?.executeShot(slot, impulse);
-        void submitOnlineShot(room, slot, impulse).catch((err) => {
-          console.error('Online shot rejected:', err);
-          // Reconcile back to server truth on rejection
-          sceneRef.current?.syncPenStates(room.penStates);
-        });
+        if (
+          !canExecuteOnlineLocalFlick({
+            room,
+            localSlot: onlineSlot,
+            flickSlot: slot,
+            actionLocked: onlineActionLockedRef.current,
+          })
+        ) {
+          if (room.phase === 'aiming') {
+            sceneRef.current?.syncPenStates(room.penStates);
+          }
+          return;
+        }
+
+        // Real Online Multiplayer move submission (locked until turn commit settles)
+        const nextSeq = room.turnSeq + 1;
+        onlineActionLockedRef.current = true;
+        lastAppliedOnlineShotSeqRef.current = nextSeq;
+        lastSyncedAimKeyRef.current = '';
+        sceneRef.current?.setTurnAndPermissions(room.turn, false, false);
+        sceneRef.current?.executeShot(slot, impulse, nextSeq);
+
+        const shotPromise = submitOnlineShot(room, slot, impulse)
+          .then(() => true)
+          .catch((err) => {
+            console.error('Online shot rejected:', err);
+            onlineActionLockedRef.current = false;
+            const cur = onlineRoomRef.current;
+            if (cur && cur.status === 'playing' && cur.phase === 'aiming') {
+              sceneRef.current?.syncPenStates(cur.penStates);
+              sceneRef.current?.setTurnAndPermissions(
+                cur.turn,
+                onlineSlot === 'p1',
+                onlineSlot === 'p2'
+              );
+            }
+            return false;
+          })
+          .finally(() => {
+            if (pendingOnlineShotRef.current?.seq === nextSeq) {
+              pendingOnlineShotRef.current = null;
+            }
+          });
+
+        pendingOnlineShotRef.current = { seq: nextSeq, slot, promise: shotPromise };
         return;
       }
 
@@ -634,68 +713,121 @@ export default function App() {
       sceneRef.current?.executeShot(slot, impulse);
     },
 
-    onTurnSettled: ({ penStates, p1Off, p2Off, collisionsThisTurn, hardestFlickPower }) => {
-      const room = onlineRoomRef.current;
-      if (room && room.status === 'playing') {
-        // Active shooter (or host) commits canonical settled result to Firebase
-        const isAuthoritativeForTurn =
-          (room.turn === 'p1' && onlineSlot === 'p1') ||
-          (room.turn === 'p2' && onlineSlot === 'p2');
-
-        if (!isAuthoritativeForTurn) return;
-
-        const outcome = resolveTurnOutcome({
-          p1Off,
-          p2Off,
-          activeTurn: room.turn,
-          scores: room.scores,
-          targetWins: room.targetWins,
-        });
-
-        const nextStats: MatchStats = {
-          totalShots: room.stats.totalShots,
-          collisions: room.stats.collisions + collisionsThisTurn,
-          hardestFlick: Math.max(room.stats.hardestFlick, hardestFlickPower),
-        };
-
-        if (outcome.roundWinner) {
-          const winnerLabel =
-            outcome.roundWinner === 'p1'
-              ? room.hostProfile.displayName
-              : room.guestProfile?.displayName || 'Player 2';
-          setRoundBanner(
-            outcome.knockedOut === 'both'
-              ? `DOUBLE KO! ${winnerLabel} scores!`
-              : `KNOCKOUT! ${winnerLabel} scores!`
-          );
-          window.setTimeout(() => setRoundBanner(null), 1600);
-        }
-
-        const nextPhase: RoundPhase = outcome.matchWinner
-          ? 'match_over'
-          : outcome.roundWinner
-          ? 'round_over'
-          : 'aiming';
-
-        void commitOnlineTurnResult(room, {
-          penStates,
-          turn: outcome.nextTurn,
-          phase: nextPhase,
-          scores: outcome.nextScores,
-          roundNumber: room.roundNumber,
-          status: outcome.matchWinner ? 'finished' : 'playing',
-          winner: outcome.matchWinner,
-          stats: nextStats,
-        }).then(() => {
-          if (nextPhase === 'round_over') {
-            window.setTimeout(() => {
-              const latest = onlineRoomRef.current;
-              if (latest && latest.phase === 'round_over') {
-                void advanceOnlineNextRound(latest);
-              }
-            }, 1500);
+    onTurnSettled: ({
+      penStates,
+      p1Off,
+      p2Off,
+      collisionsThisTurn,
+      hardestFlickPower,
+      shotSlot,
+      shotSeq,
+    }) => {
+      const initialRoom = onlineRoomRef.current;
+      if (initialRoom && initialRoom.status === 'playing') {
+        void (async () => {
+          let confirmedLocalShotSeq = 0;
+          const pending = pendingOnlineShotRef.current;
+          if (
+            pending &&
+            pending.slot === onlineSlot &&
+            (shotSeq === 0 || pending.seq === shotSeq)
+          ) {
+            const ok = await pending.promise;
+            if (!ok) return;
+            confirmedLocalShotSeq = pending.seq;
           }
-        });
+
+          const room = onlineRoomRef.current;
+          if (
+            !shouldCommitOnlineTurnSettlement({
+              room,
+              localSlot: onlineSlot,
+              settledShotSlot: shotSlot,
+              settledShotSeq: shotSeq,
+              lastCommittedSeq: lastSettledOnlineShotSeqRef.current,
+              confirmedLocalShotSeq,
+            }) ||
+            !room
+          ) {
+            return;
+          }
+
+          const effectiveSeq = shotSeq > 0 ? shotSeq : room.turnSeq;
+          lastSettledOnlineShotSeqRef.current = effectiveSeq;
+
+          const outcome = resolveTurnOutcome({
+            p1Off,
+            p2Off,
+            activeTurn: room.turn,
+            scores: room.scores,
+            targetWins: room.targetWins,
+          });
+
+          const nextStats: MatchStats = {
+            totalShots: room.stats.totalShots,
+            collisions: room.stats.collisions + collisionsThisTurn,
+            hardestFlick: Math.max(room.stats.hardestFlick, hardestFlickPower),
+          };
+
+          if (outcome.roundWinner) {
+            const winnerLabel =
+              outcome.roundWinner === 'p1'
+                ? room.hostProfile.displayName
+                : room.guestProfile?.displayName || 'Player 2';
+            setRoundBanner(
+              outcome.knockedOut === 'both'
+                ? `DOUBLE KO! ${winnerLabel} scores!`
+                : `KNOCKOUT! ${winnerLabel} scores!`
+            );
+            window.setTimeout(() => setRoundBanner(null), 1600);
+          }
+
+          const nextPhase: RoundPhase = outcome.matchWinner
+            ? 'match_over'
+            : outcome.roundWinner
+            ? 'round_over'
+            : 'aiming';
+
+          try {
+            await commitOnlineTurnResult(room, {
+              penStates,
+              turn: outcome.nextTurn,
+              phase: nextPhase,
+              scores: outcome.nextScores,
+              roundNumber: room.roundNumber,
+              status: outcome.matchWinner ? 'finished' : 'playing',
+              winner: outcome.matchWinner,
+              stats: nextStats,
+            });
+            if (nextPhase === 'round_over') {
+              window.setTimeout(() => {
+                const latest = onlineRoomRef.current;
+                if (
+                  latest &&
+                  latest.status === 'playing' &&
+                  latest.phase === 'round_over' &&
+                  latest.roundNumber === room.roundNumber &&
+                  (latest.matchNumber || 1) === (room.matchNumber || 1)
+                ) {
+                  void advanceOnlineNextRound(latest);
+                }
+              }, 1500);
+            }
+          } catch (err) {
+            console.error('Online turn commit failed:', err);
+          } finally {
+            onlineActionLockedRef.current = false;
+            const cur = onlineRoomRef.current;
+            if (cur && cur.status === 'playing') {
+              const allow = cur.phase === 'aiming';
+              sceneRef.current?.setTurnAndPermissions(
+                cur.turn,
+                allow && onlineSlot === 'p1',
+                allow && onlineSlot === 'p2'
+              );
+            }
+          }
+        })();
         return;
       }
 
@@ -729,6 +861,7 @@ export default function App() {
 
       if (outcome.matchWinner) {
         const localWon = match.mode === 'local' ? outcome.matchWinner === 'p1' : outcome.matchWinner === 'p1';
+        sceneRef.current?.setTurnAndPermissions(outcome.nextTurn, false, false);
         setLocalMatch({
           ...match,
           scores: outcome.nextScores,
@@ -754,6 +887,7 @@ export default function App() {
       }
 
       if (outcome.roundWinner) {
+        sceneRef.current?.setTurnAndPermissions(outcome.nextTurn, false, false);
         setLocalMatch({
           ...match,
           scores: outcome.nextScores,
@@ -931,6 +1065,7 @@ export default function App() {
       const p2Skin = onlineRoom.guestProfile
         ? getPenById(onlineRoom.guestProfile.penId, onlineRoom.guestProfile.customPenColors)
         : getPenById('red_ballpoint');
+      const allowInitialControls = onlineRoom.status === 'playing' && onlineRoom.phase === 'aiming';
       const initialRoundConfig: RoundLoadConfig = {
         p1Skin,
         p2Skin,
@@ -938,8 +1073,8 @@ export default function App() {
         p2Color: onlineRoom.guestProfile?.profileColor ?? '#DC2626',
         penStates: onlineRoom.penStates,
         activeTurn: onlineRoom.turn,
-        canLocalControlP1: onlineSlot === 'p1',
-        canLocalControlP2: onlineSlot === 'p2',
+        canLocalControlP1: allowInitialControls && onlineSlot === 'p1',
+        canLocalControlP2: allowInitialControls && onlineSlot === 'p2',
       };
       return {
         mode: 'online' as GameMode,

@@ -6,6 +6,7 @@ import {
   DESK_RIGHT,
   DESK_TOP,
   MAX_FLICK_SPEED,
+  canExecuteOnlineLocalFlick,
   computeCpuShot,
   computeFlickImpulse,
   generateRoomCode,
@@ -14,6 +15,7 @@ import {
   isPenOffDesk,
   isValidRoomCodeFormat,
   resolveTurnOutcome,
+  shouldCommitOnlineTurnSettlement,
   validateOnlineTurnMove,
 } from './rules';
 import { computeUnlockedPens, getPenById } from './pens';
@@ -170,3 +172,137 @@ test('pen unlock progression unlocks pens cleanly based on wins and knockouts', 
   assert.equal(custom.barrelColor, '#112233');
   assert.equal(custom.capColor, '#445566');
 });
+
+test('canExecuteOnlineLocalFlick prevents double-flicks while locked, resolving, or out of turn', () => {
+  const aimingP1 = {
+    status: 'playing' as const,
+    phase: 'aiming' as const,
+    turn: 'p1' as const,
+  };
+
+  assert.equal(
+    canExecuteOnlineLocalFlick({ room: aimingP1, localSlot: 'p1', flickSlot: 'p1', actionLocked: false }),
+    true
+  );
+  // Locked while previous shot/commit is still in flight
+  assert.equal(
+    canExecuteOnlineLocalFlick({ room: aimingP1, localSlot: 'p1', flickSlot: 'p1', actionLocked: true }),
+    false
+  );
+  // Wrong phase (resolving / round_over)
+  assert.equal(
+    canExecuteOnlineLocalFlick({
+      room: { ...aimingP1, phase: 'resolving' },
+      localSlot: 'p1',
+      flickSlot: 'p1',
+      actionLocked: false,
+    }),
+    false
+  );
+  assert.equal(
+    canExecuteOnlineLocalFlick({
+      room: { ...aimingP1, phase: 'round_over' },
+      localSlot: 'p1',
+      flickSlot: 'p1',
+      actionLocked: false,
+    }),
+    false
+  );
+  // Out of turn
+  assert.equal(
+    canExecuteOnlineLocalFlick({ room: aimingP1, localSlot: 'p2', flickSlot: 'p2', actionLocked: false }),
+    false
+  );
+});
+
+test('shouldCommitOnlineTurnSettlement prevents stale remote replays from flipping the turn back', () => {
+  const p1ResolvingRoom = {
+    status: 'playing' as const,
+    phase: 'resolving' as const,
+    turn: 'p1' as const,
+    turnSeq: 1,
+    lastShot: { vx: 12, vy: 0, spin: 0, hitX: 0, hitY: 0, power: 0.5, seq: 1, by: 'p1' as const },
+  };
+
+  // Active shooter P1 settles shot 1 -> allowed to commit
+  assert.equal(
+    shouldCommitOnlineTurnSettlement({
+      room: p1ResolvingRoom,
+      localSlot: 'p1',
+      settledShotSlot: 'p1',
+      settledShotSeq: 1,
+      lastCommittedSeq: 0,
+    }),
+    true
+  );
+
+  // Duplicate settlement for the same turnSeq=1 -> blocked
+  assert.equal(
+    shouldCommitOnlineTurnSettlement({
+      room: p1ResolvingRoom,
+      localSlot: 'p1',
+      settledShotSlot: 'p1',
+      settledShotSeq: 1,
+      lastCommittedSeq: 1,
+    }),
+    false
+  );
+
+  // Receiver P2 settles P1's shot AFTER Firestore already flipped room to P2 aiming -> blocked!
+  const p2AimingAfterCommit = {
+    status: 'playing' as const,
+    phase: 'aiming' as const,
+    turn: 'p2' as const,
+    turnSeq: 1,
+    lastShot: p1ResolvingRoom.lastShot,
+  };
+  assert.equal(
+    shouldCommitOnlineTurnSettlement({
+      room: p2AimingAfterCommit,
+      localSlot: 'p2',
+      settledShotSlot: 'p1',
+      settledShotSeq: 1,
+      lastCommittedSeq: 0,
+    }),
+    false
+  );
+
+  // Even if P2 somehow enters resolving on turnSeq=2, stale replay of P1's shot (shotSlot='p1', seq=1) -> blocked!
+  const p2ResolvingShot2 = {
+    status: 'playing' as const,
+    phase: 'resolving' as const,
+    turn: 'p2' as const,
+    turnSeq: 2,
+    lastShot: { vx: -10, vy: 2, spin: 0, hitX: 0, hitY: 0, power: 0.4, seq: 2, by: 'p2' as const },
+  };
+  assert.equal(
+    shouldCommitOnlineTurnSettlement({
+      room: p2ResolvingShot2,
+      localSlot: 'p2',
+      settledShotSlot: 'p1',
+      settledShotSeq: 1,
+      lastCommittedSeq: 0,
+    }),
+    false
+  );
+
+  // Confirmed fast local shot whose physics settled just before Firestore snapshot echo arrived -> allowed
+  assert.equal(
+    shouldCommitOnlineTurnSettlement({
+      room: {
+        status: 'playing',
+        phase: 'aiming',
+        turn: 'p1',
+        turnSeq: 0,
+        lastShot: null,
+      },
+      localSlot: 'p1',
+      settledShotSlot: 'p1',
+      settledShotSeq: 1,
+      lastCommittedSeq: 0,
+      confirmedLocalShotSeq: 1,
+    }),
+    true
+  );
+});
+
