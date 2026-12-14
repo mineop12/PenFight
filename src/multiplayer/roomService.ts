@@ -139,6 +139,7 @@ function toParticipant(profile: PlayerProfileData, uid: string, ready = false): 
     profileColor: /^#[0-9a-fA-F]{6}$/.test(profile.profileColor) ? profile.profileColor : '#2563EB',
     penId: profile.selectedPenId,
     customPenColors: profile.customPenColors ?? DEFAULT_CUSTOM_COLORS,
+    rankXp: Math.max(0, Math.min(1_000_000, Math.floor(profile.rankXp ?? 0))),
     ready,
     connected: true,
     lastSeen: Date.now(),
@@ -201,7 +202,8 @@ export async function saveCloudProfile(profile: PlayerProfileData): Promise<void
 
 export async function createPrivateRoom(
   profile: PlayerProfileData,
-  format: MatchFormat
+  format: MatchFormat,
+  isRanked = false
 ): Promise<RoomState> {
   const user = auth?.currentUser;
   if (!user) throw new Error('Sign in before creating a room.');
@@ -215,6 +217,8 @@ export async function createPrivateRoom(
       roomCode,
       hostId: user.uid,
       guestId: '',
+      isRanked,
+      matchNumber: 1,
       status: 'waiting',
       format,
       targetWins: getTargetWinsForFormat(format),
@@ -685,6 +689,7 @@ export async function voteOnlineRematch(room: RoomState, slot: PlayerSlot): Prom
     const resetPayload = {
       status: 'playing',
       phase: 'aiming',
+      matchNumber: (room.matchNumber || 1) + 1,
       turn: room.winner === 'p1' ? 'p2' : 'p1',
       turnSeq: 0,
       roundNumber: 1,

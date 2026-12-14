@@ -1,5 +1,13 @@
 import { computeUnlockedPens, DEFAULT_CUSTOM_COLORS } from '../game/pens';
-import { PROFILE_COLORS, type PlayerProfileData, type SettingsState } from '../game/types';
+import {
+  CAMERA_ANGLE_OPTIONS,
+  GRAPHICS_QUALITY_OPTIONS,
+  PROFILE_COLORS,
+  type CameraViewMode,
+  type GraphicsQuality,
+  type PlayerProfileData,
+  type SettingsState,
+} from '../game/types';
 
 const PROFILE_KEY = 'penfight_profile_v1';
 const SETTINGS_KEY = 'penfight_settings_v1';
@@ -11,6 +19,7 @@ export const DEFAULT_SETTINGS: SettingsState = {
   graphicsQuality: 'high',
   showAimGuide: true,
   dragSensitivity: 1.0,
+  cameraAngle: 'angled',
 };
 
 export function createDefaultProfile(uid = 'local_player', displayName = 'Desk Champ'): PlayerProfileData {
@@ -24,6 +33,10 @@ export function createDefaultProfile(uid = 'local_player', displayName = 'Desk C
     wins: 0,
     losses: 0,
     knockouts: 0,
+    rankXp: 0,
+    rankedWins: 0,
+    rankedLosses: 0,
+    rankedKnockouts: 0,
   };
   return {
     ...base,
@@ -64,9 +77,21 @@ export function loadLocalSettings(): SettingsState {
     const raw = window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<SettingsState>;
+    const validAngles = new Set<CameraViewMode>(CAMERA_ANGLE_OPTIONS.map((o) => o.id));
+    const cameraAngle: CameraViewMode =
+      parsed.cameraAngle && validAngles.has(parsed.cameraAngle)
+        ? parsed.cameraAngle
+        : DEFAULT_SETTINGS.cameraAngle;
+    const validQualities = new Set<GraphicsQuality>(GRAPHICS_QUALITY_OPTIONS.map((o) => o.id));
+    const graphicsQuality: GraphicsQuality =
+      parsed.graphicsQuality && validQualities.has(parsed.graphicsQuality)
+        ? parsed.graphicsQuality
+        : DEFAULT_SETTINGS.graphicsQuality;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      graphicsQuality,
+      cameraAngle,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

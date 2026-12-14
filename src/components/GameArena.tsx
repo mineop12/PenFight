@@ -1,9 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import Phaser from 'phaser';
-import { Pause, RotateCw, Volume2, VolumeX, WifiOff, X } from 'lucide-react';
-import { ARENA_HEIGHT, ARENA_WIDTH } from '../game/rules';
-import { PenFightScene, type RoundLoadConfig, type SceneCallbacks } from '../game/PenFightScene';
-import { QUICK_EMOJIS, type GameMode, type MatchFormat, type PlayerSlot, type SettingsState } from '../game/types';
+import { Camera, Check, ChevronDown, Pause, RotateCw, Volume2, VolumeX, WifiOff, X } from 'lucide-react';
+import {
+  PenFight3DScene,
+  type AimReadoutState,
+  type CameraViewMode,
+  type RoundLoadConfig,
+  type SceneCallbacks,
+} from '../game/PenFight3DScene';
+import {
+  CAMERA_ANGLE_OPTIONS,
+  QUICK_EMOJIS,
+  type GameMode,
+  type MatchFormat,
+  type PlayerSlot,
+  type SettingsState,
+} from '../game/types';
 
 export interface ActiveEmojiBubble {
   slot: PlayerSlot;
@@ -30,9 +41,10 @@ interface Props {
   opponentDisconnected?: boolean;
   emojiBubble: ActiveEmojiBubble | null;
   initialRoundConfig: RoundLoadConfig;
-  sceneRef: React.MutableRefObject<PenFightScene | null>;
+  sceneRef: React.MutableRefObject<PenFight3DScene | null>;
   callbacksRef: React.MutableRefObject<SceneCallbacks>;
   onSendEmoji: (emoji: string) => void;
+  onChangeCameraAngle: (angle: CameraViewMode) => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
 }
@@ -59,60 +71,44 @@ export function GameArena({
   sceneRef,
   callbacksRef,
   onSendEmoji,
+  onChangeCameraAngle,
   onToggleMute,
   onTogglePause,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const gameInstanceRef = useRef<Phaser.Game | null>(null);
+  const cameraMenuRef = useRef<HTMLDivElement | null>(null);
   const initialCfgRef = useRef(initialRoundConfig);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [isPortraitMobile, setIsPortraitMobile] = useState(false);
   const [dismissRotateHint, setDismissRotateHint] = useState(false);
+  const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
+  const [aimReadout, setAimReadout] = useState<AimReadoutState>({
+    visible: false,
+    screenX: 0,
+    screenY: 0,
+    text: '',
+    color: '#10b981',
+  });
 
-  // Mount Phaser 3 + Matter.js ONCE cleanly inside isolated sibling container
+  // Mount full-3D Three.js + deterministic 60Hz Matter.js arena ONCE cleanly
   useEffect(() => {
     const parent = containerRef.current;
-    if (!parent || gameInstanceRef.current) return;
+    if (!parent || sceneRef.current) return;
 
-    const scene = new PenFightScene(
+    const scene = new PenFight3DScene(
+      parent,
       {
         onLocalFlick: (slot, impulse) => callbacksRef.current.onLocalFlick(slot, impulse),
         onTurnSettled: (res) => callbacksRef.current.onTurnSettled(res),
         onCollisionEffect: (intensity) => callbacksRef.current.onCollisionEffect?.(intensity),
+        onAimReadout: (readout) => setAimReadout(readout),
       },
-      settingsRef.current
+      settingsRef.current,
+      settingsRef.current.cameraAngle
     );
 
     sceneRef.current = scene;
-
-    const game = new Phaser.Game({
-      type: Phaser.CANVAS,
-      parent,
-      width: ARENA_WIDTH,
-      height: ARENA_HEIGHT,
-      backgroundColor: '#24180f',
-      scale: {
-        mode: Phaser.Scale.FIT,
-        autoCenter: Phaser.Scale.CENTER_BOTH,
-        width: ARENA_WIDTH,
-        height: ARENA_HEIGHT,
-      },
-      physics: {
-        default: 'matter',
-        matter: {
-          gravity: { x: 0, y: 0 },
-          enableSleeping: false,
-          autoUpdate: false,
-        },
-      },
-      input: {
-        activePointers: 2,
-      },
-      scene: [scene],
-    });
-
-    gameInstanceRef.current = game;
     scene.loadRound(initialCfgRef.current);
 
     const handleViewportChange = () => {
@@ -120,30 +116,70 @@ export function GameArena({
       const h = window.innerHeight;
       setIsPortraitMobile(w < 640 && h > w);
       window.requestAnimationFrame(() => {
-        game.scale.refresh();
+        scene.resize();
       });
     };
     handleViewportChange();
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scene.resize()) : null;
+    ro?.observe(parent);
     window.addEventListener('resize', handleViewportChange);
     window.addEventListener('orientationchange', handleViewportChange);
 
     return () => {
+      ro?.disconnect();
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('orientationchange', handleViewportChange);
       sceneRef.current = null;
-      game.destroy(true);
-      gameInstanceRef.current = null;
+      scene.dispose();
     };
   }, [callbacksRef, sceneRef]);
 
-  // Sync settings and pause to scene without recreating canvas
+  // Keyboard shortcut 'V' to cycle through all 5 3D camera angles
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        const curIdx = CAMERA_ANGLE_OPTIONS.findIndex((o) => o.id === settingsRef.current.cameraAngle);
+        const nextOpt = CAMERA_ANGLE_OPTIONS[(curIdx + 1) % CAMERA_ANGLE_OPTIONS.length];
+        onChangeCameraAngle(nextOpt.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onChangeCameraAngle]);
+
+  // Close camera angle popover on outside tap/click
+  useEffect(() => {
+    if (!cameraMenuOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      if (cameraMenuRef.current && !cameraMenuRef.current.contains(e.target as Node)) {
+        setCameraMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onOutside);
+    return () => window.removeEventListener('pointerdown', onOutside);
+  }, [cameraMenuOpen]);
+
+  // Sync settings, camera angle, and pause to 3D scene without recreating WebGL context
   useEffect(() => {
     sceneRef.current?.updateSettings(settings);
+    sceneRef.current?.setCameraView(settings.cameraAngle);
   }, [sceneRef, settings]);
 
   useEffect(() => {
     sceneRef.current?.setPaused(paused);
   }, [sceneRef, paused]);
+
+  const activeCameraOption =
+    CAMERA_ANGLE_OPTIONS.find((o) => o.id === settings.cameraAngle) ?? CAMERA_ANGLE_OPTIONS[0];
+
+  const handleSelectCamera = (angle: CameraViewMode) => {
+    onChangeCameraAngle(angle);
+    setCameraMenuOpen(false);
+  };
 
   const isMyTurn =
     mode === 'local'
@@ -170,40 +206,56 @@ export function GameArena({
   const formatShort = format === 'classic' ? 'Classic' : format === 'bo3' ? 'Best of 3' : 'Best of 5';
 
   return (
-    <div className="relative w-full h-dvh overflow-hidden bg-[#24180f] select-none touch-none">
-      {/* Isolated Phaser 3 Canvas Container */}
+    <div className="relative w-full h-dvh overflow-hidden bg-[#281a10] select-none touch-none">
+      {/* Isolated Full-3D Three.js WebGL Canvas Container */}
       <div
         ref={containerRef}
         data-testid="pen-fight-arena"
         className="w-full h-full touch-none"
       />
 
-      {/* Non-blocking Perimeter HUD Wrapper (Zero backdrop-blur over canvas) */}
+      {/* Screen-Projected 3D Flick Power & Spin Badge */}
+      {aimReadout.visible && (
+        <div
+          data-testid="aim-power-badge"
+          className="fixed z-20 pointer-events-none px-2.5 py-0.5 rounded-lg bg-[#1c140e]/95 border border-[#6e4c2e] font-mono-code text-xs sm:text-sm font-bold shadow-lg whitespace-nowrap"
+          style={{
+            left: `${aimReadout.screenX}px`,
+            top: `${aimReadout.screenY}px`,
+            transform: 'translate(-50%, -50%)',
+            color: aimReadout.color,
+          }}
+        >
+          {aimReadout.text}
+        </div>
+      )}
+
+      {/* Non-blocking Perimeter HUD Wrapper (Zero backdrop-blur over WebGL canvas) */}
       <div className="fixed inset-0 pointer-events-none flex flex-col justify-between safe-hud-pad sm:p-4">
         {/* Top Compact Scoreboard & Utility Bar — Responsive 2-row on narrow portrait phones, 1-row on landscape/PC */}
         <div className="w-full max-w-6xl mx-auto flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-          <div className="flex items-center justify-between gap-1.5 sm:contents">
+          <div className="flex items-center justify-between gap-1 sm:contents">
             {/* Player 1 Plaque */}
             <div
-              className={`relative bg-[#fbf8f1] border-2 rounded-xl px-2.5 sm:px-4 py-1 sm:py-2 shadow-lg flex-1 sm:flex-initial sm:min-w-[170px] sm:order-1 transition-transform ${
+              className={`relative bg-[#fbf8f1] border-2 rounded-xl px-2 sm:px-4 py-1 sm:py-2 shadow-lg flex-1 sm:flex-initial min-w-0 sm:min-w-[170px] sm:order-1 transition-transform ${
                 activeTurn === 'p1' && phase === 'aiming'
                   ? 'border-[#f59e0b] scale-[1.02]'
                   : 'border-[#c9bda5]'
               }`}
             >
-              <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
+                <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
                   <span
                     className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full shrink-0 border border-black/20"
                     style={{ backgroundColor: p1Color }}
                   />
-                  <span className="text-xs sm:text-sm font-bold text-[#1f1a16] truncate max-w-[82px] sm:max-w-[120px]">
+                  <span className="text-[11px] sm:text-sm font-bold text-[#1f1a16] truncate max-w-[60px] sm:max-w-[120px]">
                     {p1Name}
                   </span>
                 </div>
                 <span
                   data-testid="score-p1"
-                  className="font-mono-code text-lg sm:text-2xl font-bold text-[#1e3a8a] tabular-nums"
+                  className="font-mono-code text-base sm:text-2xl font-bold text-[#1e3a8a] tabular-nums shrink-0"
                 >
                   {scores.p1}
                 </span>
@@ -219,23 +271,23 @@ export function GameArena({
             </div>
 
             {/* Right Group: Player 2 Plaque + Utility Buttons */}
-            <div className="flex items-center sm:items-start gap-1.5 sm:gap-2 flex-1 sm:flex-initial justify-end sm:order-3">
+            <div className="flex items-center sm:items-start gap-1 sm:gap-2 flex-[2.15] sm:flex-initial justify-end sm:order-3 min-w-0">
               <div
-                className={`relative bg-[#fbf8f1] border-2 rounded-xl px-2.5 sm:px-4 py-1 sm:py-2 shadow-lg flex-1 sm:flex-initial sm:min-w-[170px] transition-transform ${
+                className={`relative bg-[#fbf8f1] border-2 rounded-xl px-2 sm:px-4 py-1 sm:py-2 shadow-lg flex-1 sm:flex-initial min-w-0 sm:min-w-[170px] transition-transform ${
                   activeTurn === 'p2' && phase === 'aiming'
                     ? 'border-[#f59e0b] scale-[1.02]'
                     : 'border-[#c9bda5]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1.5 sm:gap-2">
+                <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
                   <span
                     data-testid="score-p2"
-                    className="font-mono-code text-lg sm:text-2xl font-bold text-[#b91c1c] tabular-nums"
+                    className="font-mono-code text-base sm:text-2xl font-bold text-[#b91c1c] tabular-nums shrink-0"
                   >
                     {scores.p2}
                   </span>
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-xs sm:text-sm font-bold text-[#1f1a16] truncate max-w-[76px] sm:max-w-[120px]">
+                  <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                    <span className="text-[11px] sm:text-sm font-bold text-[#1f1a16] truncate max-w-[54px] sm:max-w-[120px]">
                       {p2Name}
                     </span>
                     <span
@@ -256,6 +308,80 @@ export function GameArena({
 
               {/* Compact Utility Controls */}
               <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
+                {/* Camera Angle Selector Popover */}
+                <div ref={cameraMenuRef} className="relative">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="camera-view-toggle"
+                    aria-haspopup="menu"
+                    aria-expanded={cameraMenuOpen}
+                    aria-label={`Camera angle: ${activeCameraOption.label}`}
+                    title="Change camera angle (V to cycle)"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setCameraMenuOpen((open) => !open);
+                    }}
+                    className={`h-8 sm:h-10 px-1.5 sm:px-2.5 rounded-xl border text-[#fef9ef] flex items-center justify-center gap-1 shadow-md cursor-pointer text-[11px] font-bold tracking-wide transition-colors ${
+                      cameraMenuOpen
+                        ? 'bg-[#3d291a] border-[#f59e0b]'
+                        : 'bg-[#2c1d12] hover:bg-[#3d291a] border-[#6e4c2e]'
+                    }`}
+                  >
+                    <Camera className="w-3.5 h-3.5 text-[#fef08a] shrink-0" />
+                    <span>{activeCameraOption.shortLabel}</span>
+                    <ChevronDown
+                      className={`w-3 h-3 text-[#e6d2b5] transition-transform ${
+                        cameraMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {cameraMenuOpen && (
+                    <div
+                      role="menu"
+                      data-testid="camera-angle-menu"
+                      aria-label="Choose 3D camera angle"
+                      className="absolute right-0 mt-2 w-56 rounded-xl bg-[#24170e] border border-[#6e4c2e] shadow-2xl p-1.5 z-40 text-left"
+                    >
+                      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[#4a3220] mb-1">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#e6d2b5]">
+                          Camera Angle
+                        </span>
+                        <span className="hidden sm:inline text-[10px] text-[#c7ad8a]">Key: V</span>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {CAMERA_ANGLE_OPTIONS.map((opt) => {
+                          const selected = opt.id === settings.cameraAngle;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              data-testid={`camera-option-${opt.id}`}
+                              onClick={() => handleSelectCamera(opt.id)}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#422b19] text-[#fef08a]'
+                                  : 'text-[#fef9ef] hover:bg-[#342215]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold leading-tight">{opt.label}</div>
+                                <div className="text-[10px] text-[#d6be9e] leading-tight mt-0.5 truncate">
+                                  {opt.description}
+                                </div>
+                              </div>
+                              {selected && <Check className="w-4 h-4 text-[#fef08a] shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   tabIndex={-1}
@@ -264,9 +390,9 @@ export function GameArena({
                     e.currentTarget.blur();
                     onToggleMute();
                   }}
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#2c1d12] hover:bg-[#3d291a] border border-[#6e4c2e] text-[#fef9ef] flex items-center justify-center shadow-md cursor-pointer"
+                  className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-[#2c1d12] hover:bg-[#3d291a] border border-[#6e4c2e] text-[#fef9ef] flex items-center justify-center shadow-md cursor-pointer"
                 >
-                  {settings.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {settings.muted ? <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
                 </button>
 
                 <button
@@ -277,9 +403,9 @@ export function GameArena({
                     e.currentTarget.blur();
                     onTogglePause();
                   }}
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#2c1d12] hover:bg-[#3d291a] border border-[#6e4c2e] text-[#fef9ef] flex items-center justify-center shadow-md cursor-pointer"
+                  className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-[#2c1d12] hover:bg-[#3d291a] border border-[#6e4c2e] text-[#fef9ef] flex items-center justify-center shadow-md cursor-pointer"
                 >
-                  <Pause className="w-4 h-4" />
+                  <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
               </div>
             </div>
@@ -336,7 +462,7 @@ export function GameArena({
 
           <div className="flex items-end justify-between w-full">
             <div className="hidden sm:block text-xs font-medium text-[#f5eadc]/80">
-              Pull back from your pen to charge · Hit near tip to spin
+              Pull back from your pen to charge · Hit near tip to spin · V to switch camera
             </div>
 
             <div

@@ -1,5 +1,11 @@
 import { Volume2, VolumeX, X } from 'lucide-react';
-import { PROFILE_COLORS, type PlayerProfileData, type SettingsState } from '../game/types';
+import {
+  CAMERA_ANGLE_OPTIONS,
+  GRAPHICS_QUALITY_OPTIONS,
+  PROFILE_COLORS,
+  type PlayerProfileData,
+  type SettingsState,
+} from '../game/types';
 
 interface Props {
   profile: PlayerProfileData;
@@ -144,26 +150,38 @@ export function SettingsModal({
           <section className="pt-4 border-t border-[#ded4c1] space-y-3.5">
             <h3 className="font-bold text-sm text-[#1f1a16]">Graphics &amp; Controls</h3>
 
-            <div className="flex items-center justify-between gap-4">
-              <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
+              <div className="min-w-0">
                 <span className="block text-xs font-semibold text-[#1f1a16]">Graphics Quality</span>
-                <span className="block text-[11px] text-[#6b5c4d]">Particle density &amp; visual detail</span>
+                <span className="block text-[11px] text-[#6b5c4d]">
+                  {GRAPHICS_QUALITY_OPTIONS.find((opt) => opt.id === settings.graphicsQuality)?.description}
+                </span>
               </div>
-              <div className="flex gap-1 p-1 bg-[#ede5d4] rounded-lg">
-                {(['high', 'balanced'] as const).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => onUpdateSettings({ graphicsQuality: q })}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold capitalize cursor-pointer ${
-                      settings.graphicsQuality === q
-                        ? 'bg-white text-[#1e3a8a] shadow-sm'
-                        : 'text-[#5a4d41]'
-                    }`}
-                  >
-                    {q}
-                  </button>
-                ))}
+              <div
+                role="radiogroup"
+                aria-label="Graphics Quality"
+                className="inline-flex self-start sm:self-auto shrink-0 gap-1 p-1 bg-[#ede5d4] rounded-lg"
+              >
+                {GRAPHICS_QUALITY_OPTIONS.map((opt) => {
+                  const active = settings.graphicsQuality === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`graphics-quality-${opt.id}`}
+                      onClick={() => onUpdateSettings({ graphicsQuality: opt.id })}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-[#1e3a8a] shadow-sm'
+                          : 'text-[#5a4d41] hover:text-[#1f1a16]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -200,6 +218,37 @@ export function SettingsModal({
                 onChange={(e) => onUpdateSettings({ dragSensitivity: parseFloat(e.target.value) })}
                 className="w-full accent-[#1d4ed8]"
               />
+            </div>
+
+            <div>
+              <span className="block text-xs font-semibold text-[#1f1a16] mb-1">
+                3D Camera Angle
+              </span>
+              <span className="block text-[11px] text-[#6b5c4d] mb-2">
+                Choose your default view (you can also switch anytime in-match or press V)
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {CAMERA_ANGLE_OPTIONS.map((opt) => {
+                  const active = settings.cameraAngle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ cameraAngle: opt.id })}
+                      className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#eff6ff] border-[#1d4ed8] text-[#1e3a8a] shadow-sm'
+                          : 'bg-white/80 border-[#d6cab2] text-[#3a3027] hover:bg-[#f5efe2]'
+                      }`}
+                    >
+                      <span className="block text-xs font-bold">{opt.label}</span>
+                      <span className="block text-[10px] text-[#6b5c4d] leading-tight mt-0.5">
+                        {opt.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </section>
         </div>

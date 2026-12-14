@@ -12,6 +12,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -22,6 +26,10 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidClaimId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 180 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidRoomCode(code) {
@@ -36,6 +44,10 @@ service cloud.firestore {
       return penId is string && penId.size() >= 1 && penId.size() <= 32 && penId.matches('^[a-z0-9_\\-]+$');
     }
 
+    function isValidRankTier(t) {
+      return t in ['bronze', 'silver', 'gold', 'platinum', 'diamond', 'master', 'desk_legend'];
+    }
+
     function isValidCustomColors(cc) {
       return cc is map
         && cc.keys().hasAll(['barrel', 'cap', 'trim'])
@@ -45,6 +57,60 @@ service cloud.firestore {
         && isValidHexColor(cc.trim);
     }
 
+    // --- Server-Side Competitive Rank Formula (1-to-1 mirror of src/game/ranks.ts) ---
+    function rankTierForXp(xp) {
+      return xp >= 4575 ? 'desk_legend'
+        : xp >= 3225 ? 'master'
+        : xp >= 2175 ? 'diamond'
+        : xp >= 1350 ? 'platinum'
+        : xp >= 750 ? 'gold'
+        : xp >= 300 ? 'silver'
+        : 'bronze';
+    }
+
+    function rankMinXpForXp(xp) {
+      return xp >= 4575 ? 4575
+        : xp >= 3225 ? 3225
+        : xp >= 2175 ? 2175
+        : xp >= 1350 ? 1350
+        : xp >= 750 ? 750
+        : xp >= 300 ? 300
+        : 0;
+    }
+
+    function rankStepForXp(xp) {
+      return xp >= 4575 ? 600
+        : xp >= 3225 ? 450
+        : xp >= 2175 ? 350
+        : xp >= 1350 ? 275
+        : xp >= 750 ? 200
+        : xp >= 300 ? 150
+        : 100;
+    }
+
+    function rankDivForXp(xp) {
+      return (xp - rankMinXpForXp(xp)) >= rankStepForXp(xp) * 2 ? 3
+        : (xp - rankMinXpForXp(xp)) >= rankStepForXp(xp) ? 2
+        : 1;
+    }
+
+    function lossPenaltyForXp(xp) {
+      return xp >= 4575 ? 34
+        : xp >= 3225 ? 30
+        : xp >= 2175 ? 26
+        : xp >= 1350 ? 22
+        : xp >= 750 ? 18
+        : xp >= 300 ? 14
+        : 10;
+    }
+
+    function expectedNextRankXp(oldXp, won, kos) {
+      return won
+        ? ((oldXp + 35 + kos * 10) > 1000000 ? 1000000 : (oldXp + 35 + kos * 10))
+        : ((oldXp - lossPenaltyForXp(oldXp) + kos * 3) < 0 ? 0 : (oldXp - lossPenaltyForXp(oldXp) + kos * 3));
+    }
+
+    // --- Entity Validation Blueprints (Pillar 2) ---
     function isValidPlayerProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'profileColor', 'selectedPenId', 'unlockedPens', 'customPenColors', 'wins', 'losses', 'knockouts', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'profileColor', 'selectedPenId', 'unlockedPens', 'customPenColors', 'wins', 'losses', 'knockouts', 'updatedAt'])
@@ -62,15 +128,128 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidFriendLink(data, userId, friendUid) {
+      return data.keys().hasAll(['ownerUid', 'friendUid', 'addedAt'])
+        && data.keys().hasOnly(['ownerUid', 'friendUid', 'addedAt'])
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.friendUid == friendUid
+        && data.friendUid != userId
+        && data.addedAt == request.time;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'profileColor', 'selectedPenId',
+          'rankXp', 'rankTier', 'rankDivision',
+          'rankedWins', 'rankedLosses', 'rankedKnockouts',
+          'lastClaimId', 'isPublic', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'profileColor', 'selectedPenId',
+          'rankXp', 'rankTier', 'rankDivision',
+          'rankedWins', 'rankedLosses', 'rankedKnockouts',
+          'lastClaimId', 'isPublic', 'updatedAt'
+        ])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && isValidHexColor(data.profileColor)
+        && isValidPenId(data.selectedPenId)
+        && data.rankXp is int && data.rankXp >= 0 && data.rankXp <= 1000000
+        && isValidRankTier(data.rankTier)
+        && data.rankTier == rankTierForXp(data.rankXp)
+        && data.rankDivision is int && data.rankDivision in [1, 2, 3]
+        && data.rankDivision == rankDivForXp(data.rankXp)
+        && data.rankedWins is int && data.rankedWins >= 0 && data.rankedWins <= 100000
+        && data.rankedLosses is int && data.rankedLosses >= 0 && data.rankedLosses <= 100000
+        && data.rankedKnockouts is int && data.rankedKnockouts >= 0 && data.rankedKnockouts <= 300000
+        && data.lastClaimId is string && data.lastClaimId.size() <= 180
+        && data.isPublic == true
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRankedClaim(data, claimId) {
+      return data.keys().hasAll([
+          'claimId', 'uid', 'roomCode', 'matchNumber', 'slot',
+          'won', 'knockouts', 'xpBefore', 'xpAfter', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'claimId', 'uid', 'roomCode', 'matchNumber', 'slot',
+          'won', 'knockouts', 'xpBefore', 'xpAfter', 'createdAt'
+        ])
+        && data.claimId == claimId
+        && isValidClaimId(data.claimId)
+        && data.uid == request.auth.uid
+        && isValidRoomCode(data.roomCode)
+        && data.matchNumber is int && data.matchNumber >= 1 && data.matchNumber <= 1000
+        && data.claimId == data.roomCode + '_m' + string(data.matchNumber) + '_' + request.auth.uid
+        && data.slot in ['p1', 'p2']
+        && data.won is bool
+        && data.knockouts is int && data.knockouts >= 0 && data.knockouts <= 3
+        && (data.won || data.knockouts <= 2)
+        && data.xpBefore is int && data.xpBefore >= 0 && data.xpBefore <= 1000000
+        && data.xpAfter is int && data.xpAfter >= 0 && data.xpAfter <= 1000000
+        && data.xpAfter == expectedNextRankXp(data.xpBefore, data.won, data.knockouts)
+        && data.createdAt == request.time;
+    }
+
+    function claimMatchesFinishedRankedRoom(claim) {
+      let room = get(/databases/$(database)/documents/rooms/$(claim.roomCode)).data;
+      return room.isRanked == true
+        && room.status == 'finished'
+        && room.winner in ['p1', 'p2']
+        && room.matchNumber == claim.matchNumber
+        && room.hostId != ''
+        && room.guestId != ''
+        && room.hostId != room.guestId
+        && (
+          (claim.slot == 'p1' && room.hostId == request.auth.uid && claim.won == (room.winner == 'p1') && claim.knockouts == room.scores.p1)
+          || (claim.slot == 'p2' && room.guestId == request.auth.uid && claim.won == (room.winner == 'p2') && claim.knockouts == room.scores.p2)
+        );
+    }
+
+    function isValidQueueTicket(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'profileColor', 'penId',
+          'rankXp', 'rankTier', 'rankDivision',
+          'format', 'status', 'matchedRoomCode', 'matchedBy',
+          'heartbeatMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'profileColor', 'penId',
+          'rankXp', 'rankTier', 'rankDivision',
+          'format', 'status', 'matchedRoomCode', 'matchedBy',
+          'heartbeatMs', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && isValidHexColor(data.profileColor)
+        && isValidPenId(data.penId)
+        && data.rankXp is int && data.rankXp >= 0 && data.rankXp <= 1000000
+        && isValidRankTier(data.rankTier)
+        && data.rankTier == rankTierForXp(data.rankXp)
+        && data.rankDivision is int && data.rankDivision in [1, 2, 3]
+        && data.rankDivision == rankDivForXp(data.rankXp)
+        && data.format in ['classic', 'bo3', 'bo5']
+        && data.status in ['searching', 'matched']
+        && data.matchedRoomCode is string && data.matchedRoomCode.size() <= 6
+        && data.matchedBy is string && data.matchedBy.size() <= 128
+        && data.heartbeatMs is number && data.heartbeatMs >= 0
+        && data.updatedAt == request.time;
+    }
+
     function isValidParticipant(p) {
       return p is map
-        && p.keys().hasAll(['uid', 'displayName', 'profileColor', 'penId', 'customPenColors', 'ready', 'connected', 'lastSeen'])
-        && p.keys().hasOnly(['uid', 'displayName', 'profileColor', 'penId', 'customPenColors', 'ready', 'connected', 'lastSeen'])
+        && p.keys().hasAll(['uid', 'displayName', 'profileColor', 'penId', 'customPenColors', 'rankXp', 'ready', 'connected', 'lastSeen'])
+        && p.keys().hasOnly(['uid', 'displayName', 'profileColor', 'penId', 'customPenColors', 'rankXp', 'ready', 'connected', 'lastSeen'])
         && isValidId(p.uid)
         && p.displayName is string && p.displayName.size() >= 1 && p.displayName.size() <= 24
         && isValidHexColor(p.profileColor)
         && isValidPenId(p.penId)
         && isValidCustomColors(p.customPenColors)
+        && p.rankXp is number && p.rankXp >= 0 && p.rankXp <= 1000000
         && p.ready is bool
         && p.connected is bool
         && p.lastSeen is number && p.lastSeen >= 0;
@@ -122,13 +301,15 @@ service cloud.firestore {
 
     function isValidRoom(data, roomId) {
       return data.keys().hasAll([
-          'roomCode', 'hostId', 'guestId', 'status', 'format', 'targetWins',
+          'roomCode', 'hostId', 'guestId', 'isRanked', 'matchNumber',
+          'status', 'format', 'targetWins',
           'turn', 'turnSeq', 'phase', 'roundNumber', 'scores',
           'hostProfile', 'guestProfile', 'penStates', 'lastShot', 'lastReaction',
           'winner', 'rematchVotes', 'stats', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'roomCode', 'hostId', 'guestId', 'status', 'format', 'targetWins',
+          'roomCode', 'hostId', 'guestId', 'isRanked', 'matchNumber',
+          'status', 'format', 'targetWins',
           'turn', 'turnSeq', 'phase', 'roundNumber', 'scores',
           'hostProfile', 'guestProfile', 'penStates', 'lastShot', 'lastReaction',
           'winner', 'rematchVotes', 'stats', 'createdAt', 'updatedAt'
@@ -137,6 +318,8 @@ service cloud.firestore {
         && isValidRoomCode(data.roomCode)
         && isValidId(data.hostId)
         && data.guestId is string && data.guestId.size() <= 128
+        && data.isRanked is bool
+        && data.matchNumber is int && data.matchNumber >= 1 && data.matchNumber <= 1000
         && data.status in ['waiting', 'playing', 'finished']
         && data.format in ['classic', 'bo3', 'bo5']
         && data.targetWins in [1, 2, 3]
@@ -146,8 +329,8 @@ service cloud.firestore {
         && data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 20
         && data.scores is map
         && data.scores.keys().hasAll(['p1', 'p2']) && data.scores.keys().hasOnly(['p1', 'p2'])
-        && data.scores.p1 is number && data.scores.p1 >= 0 && data.scores.p1 <= 10
-        && data.scores.p2 is number && data.scores.p2 >= 0 && data.scores.p2 <= 10
+        && data.scores.p1 is int && data.scores.p1 >= 0 && data.scores.p1 <= 3
+        && data.scores.p2 is int && data.scores.p2 >= 0 && data.scores.p2 <= 3
         && isValidParticipant(data.hostProfile)
         && data.hostProfile.uid == data.hostId
         && (data.guestProfile == null || (isValidParticipant(data.guestProfile) && data.guestProfile.uid == data.guestId))
@@ -197,15 +380,152 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
       allow list: if false;
-      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isValidPlayerProfile(incoming(), userId);
-      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isValidPlayerProfile(incoming(), userId)
+      allow create: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId && isValidPlayerProfile(incoming(), userId);
+      allow update: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId && isValidPlayerProfile(incoming(), userId)
         && incoming().uid == existing().uid;
       allow delete: if false;
+
+      // --- Subcollection: /users/{userId}/friends/{friendUid} ---
+      match /friends/{friendUid} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(friendUid) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(friendUid)
+          && request.auth.uid == userId
+          && isValidFriendLink(incoming(), userId, friendUid)
+          && exists(/databases/$(database)/documents/leaderboard/$(friendUid));
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(friendUid) && request.auth.uid == userId;
+      }
+    }
+
+    // --- Collection: /leaderboard/{userId} (PII-Free Public Competitive Standings) ---
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.rankXp >= 0;
+
+      // Initial leaderboard entry MUST start strictly at 0 XP (Bronze I)
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().rankXp == 0
+        && incoming().rankTier == 'bronze'
+        && incoming().rankDivision == 1
+        && incoming().rankedWins == 0
+        && incoming().rankedLosses == 0
+        && incoming().rankedKnockouts == 0
+        && incoming().lastClaimId == '';
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().isPublic == existing().isPublic
+        && (
+          // Action 1: Cosmetic profile sync (rank fields locked)
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'profileColor', 'selectedPenId', 'updatedAt'])
+          ||
+          // Action 2: Server-validated ranked match XP settlement paired atomically with /rankedClaims/{claimId}
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'rankXp', 'rankTier', 'rankDivision',
+              'rankedWins', 'rankedLosses', 'rankedKnockouts',
+              'lastClaimId', 'updatedAt'
+            ])
+            && isValidClaimId(incoming().lastClaimId)
+            && incoming().lastClaimId != existing().lastClaimId
+            && !exists(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId))
+            && existsAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId))
+            && getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data.uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data.xpBefore == existing().rankXp
+            && getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data.xpAfter == incoming().rankXp
+            && incoming().rankedWins == existing().rankedWins + (getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data.won ? 1 : 0)
+            && incoming().rankedLosses == existing().rankedLosses + (getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data.won ? 0 : 1)
+            && incoming().rankedKnockouts == existing().rankedKnockouts + getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data.knockouts
+            && claimMatchesFinishedRankedRoom(getAfter(/databases/$(database)/documents/rankedClaims/$(incoming().lastClaimId)).data)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /rankedClaims/{claimId} (Immutable Anti-Cheat Settlement Receipt) ---
+    match /rankedClaims/{claimId} {
+      allow get: if isSignedIn() && isValidClaimId(claimId) && (resource == null || existing().uid == request.auth.uid);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidClaimId(claimId)
+        && isValidRankedClaim(incoming(), claimId)
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomCode))
+        && claimMatchesFinishedRankedRoom(incoming())
+        && existsAfter(/databases/$(database)/documents/leaderboard/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/leaderboard/$(request.auth.uid)).data.lastClaimId == claimId;
+      allow update, delete: if false;
+    }
+
+    // --- Collection: /matchmakingQueue/{userId} (Skill-Based Ranked Queue) ---
+    match /matchmakingQueue/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        resource == null
+        || existing().uid == request.auth.uid
+        || existing().status == 'searching'
+      );
+      allow list: if isSignedIn() && resource.data.status == 'searching';
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidQueueTicket(incoming(), userId)
+        && incoming().status == 'searching'
+        && incoming().matchedRoomCode == ''
+        && incoming().matchedBy == ''
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/leaderboard/$(request.auth.uid))
+        && incoming().rankXp == get(/databases/$(database)/documents/leaderboard/$(request.auth.uid)).data.rankXp;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidQueueTicket(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().format == existing().format
+        && incoming().rankXp == existing().rankXp
+        && (
+          // Action 1: Ticket owner sends presence heartbeat while searching
+          (
+            request.auth.uid == userId
+            && existing().status == 'searching'
+            && incoming().status == 'searching'
+            && incoming().matchedRoomCode == ''
+            && incoming().matchedBy == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['heartbeatMs', 'updatedAt'])
+          )
+          ||
+          // Action 2: Matched opponent links a fresh open ranked room they host
+          (
+            request.auth.uid != userId
+            && existing().status == 'searching'
+            && incoming().status == 'matched'
+            && isValidRoomCode(incoming().matchedRoomCode)
+            && incoming().matchedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'matchedRoomCode', 'matchedBy', 'updatedAt'])
+            && exists(/databases/$(database)/documents/rooms/$(incoming().matchedRoomCode))
+            && get(/databases/$(database)/documents/rooms/$(incoming().matchedRoomCode)).data.hostId == request.auth.uid
+            && get(/databases/$(database)/documents/rooms/$(incoming().matchedRoomCode)).data.isRanked == true
+            && get(/databases/$(database)/documents/rooms/$(incoming().matchedRoomCode)).data.status == 'waiting'
+            && get(/databases/$(database)/documents/rooms/$(incoming().matchedRoomCode)).data.guestId == ''
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
     }
 
     // --- Collection: /rooms/{roomId} ---
     match /rooms/{roomId} {
-      // Private rooms: direct lookup by 6-char roomCode only, never list-scrapable.
+      // Private & ranked rooms: direct lookup by 6-char roomCode only, never list-scrapable.
       allow get: if isSignedIn() && isValidRoomCode(roomId) && (
         resource == null
         || existing().hostId == request.auth.uid
@@ -214,12 +534,13 @@ service cloud.firestore {
       );
       allow list: if false;
 
-      allow create: if isSignedIn()
+      allow create: if isVerifiedUser()
         && isValidRoomCode(roomId)
         && isValidRoom(incoming(), roomId)
         && incoming().hostId == request.auth.uid
         && incoming().guestId == ''
         && incoming().guestProfile == null
+        && incoming().matchNumber == 1
         && incoming().status == 'waiting'
         && incoming().scores.p1 == 0
         && incoming().scores.p2 == 0
@@ -227,12 +548,13 @@ service cloud.firestore {
         && incoming().winner == null
         && incoming().createdAt == request.time;
 
-      allow update: if isSignedIn()
+      allow update: if isVerifiedUser()
         && isValidRoomCode(roomId)
         && isValidRoom(incoming(), roomId)
-        // Immutable identity & creation metadata
+        // Immutable identity, ranked mode & creation metadata
         && incoming().hostId == existing().hostId
         && incoming().roomCode == existing().roomCode
+        && incoming().isRanked == existing().isRanked
         && incoming().createdAt == existing().createdAt
         && (
           // Action 1: Guest Joins an open waiting room
@@ -243,18 +565,21 @@ service cloud.firestore {
             && incoming().guestId == request.auth.uid
             && incoming().guestProfile != null
             && incoming().guestProfile.uid == request.auth.uid
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['guestId', 'guestProfile', 'updatedAt'])
           )
           ||
           // Action 2: Host updates profile / ready / heartbeat
           (
             isRoomHost()
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['hostProfile', 'updatedAt'])
           )
           ||
           // Action 3: Guest updates profile / ready / heartbeat
           (
             isRoomGuest()
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['guestProfile', 'updatedAt'])
           )
           ||
@@ -264,6 +589,7 @@ service cloud.firestore {
             && existing().status == 'waiting'
             && incoming().guestId == ''
             && incoming().guestProfile == null
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['guestId', 'guestProfile', 'updatedAt'])
           )
           ||
@@ -274,6 +600,7 @@ service cloud.firestore {
             && existing().guestId != ''
             && incoming().status == 'playing'
             && incoming().phase == 'aiming'
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'phase', 'turn', 'turnSeq', 'roundNumber', 'penStates', 'scores', 'lastShot', 'winner', 'rematchVotes', 'stats', 'updatedAt'])
           )
           ||
@@ -288,6 +615,7 @@ service cloud.firestore {
             && incoming().turnSeq == existing().turnSeq + 1
             && incoming().lastShot.seq == incoming().turnSeq
             && incoming().phase == 'resolving'
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastShot', 'turnSeq', 'phase', 'stats', 'updatedAt'])
           )
           ||
@@ -299,6 +627,7 @@ service cloud.firestore {
               isRoomHost()
               || (existing().turn == 'p2' && isRoomGuest())
             )
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['penStates', 'turn', 'phase', 'scores', 'roundNumber', 'status', 'winner', 'stats', 'updatedAt'])
           )
           ||
@@ -308,6 +637,7 @@ service cloud.firestore {
             && existing().phase == 'round_over'
             && isRoomMember()
             && incoming().phase == 'aiming'
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['penStates', 'turn', 'phase', 'roundNumber', 'lastShot', 'updatedAt'])
           )
           ||
@@ -319,6 +649,7 @@ service cloud.firestore {
               (isRoomHost() && incoming().lastReaction.by == 'p1')
               || (isRoomGuest() && incoming().lastReaction.by == 'p2')
             )
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastReaction', 'updatedAt'])
           )
           ||
@@ -332,6 +663,7 @@ service cloud.firestore {
               (isRoomHost() && incoming().winner == 'p2')
               || (isRoomGuest() && incoming().winner == 'p1')
             )
+            && incoming().matchNumber == existing().matchNumber
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'phase', 'winner', 'updatedAt'])
           )
           ||
@@ -342,6 +674,7 @@ service cloud.firestore {
             && incoming().status == 'finished'
             && incoming().winner == existing().winner
             && incoming().scores == existing().scores
+            && incoming().matchNumber == existing().matchNumber
             && (
               (isRoomHost() && incoming().rematchVotes.p2 == existing().rematchVotes.p2)
               || (isRoomGuest() && incoming().rematchVotes.p1 == existing().rematchVotes.p1)
@@ -349,7 +682,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['rematchVotes', 'updatedAt'])
           )
           ||
-          // Action 12: Trigger Rematch reset when both players voted rematch
+          // Action 12: Trigger Rematch reset when both players voted rematch (increments matchNumber for clean claim tracking)
           (
             existing().status == 'finished'
             && isRoomMember()
@@ -360,17 +693,18 @@ service cloud.firestore {
             )
             && incoming().status == 'playing'
             && incoming().phase == 'aiming'
+            && incoming().matchNumber == existing().matchNumber + 1
             && incoming().scores.p1 == 0
             && incoming().scores.p2 == 0
             && incoming().winner == null
             && incoming().rematchVotes.p1 == false
             && incoming().rematchVotes.p2 == false
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'phase', 'turn', 'turnSeq', 'roundNumber', 'scores', 'penStates', 'lastShot', 'winner', 'rematchVotes', 'stats', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'phase', 'matchNumber', 'turn', 'turnSeq', 'roundNumber', 'scores', 'penStates', 'lastShot', 'winner', 'rematchVotes', 'stats', 'updatedAt'])
           )
         );
 
       // Host may delete an unfinished waiting room when leaving
-      allow delete: if isRoomHost() && isValidRoomCode(roomId) && existing().status == 'waiting';
+      allow delete: if isVerifiedUser() && isRoomHost() && isValidRoomCode(roomId) && existing().status == 'waiting';
 
       // --- Subcollection: /rooms/{roomId}/moves/{moveId} ---
       match /moves/{moveId} {
@@ -384,7 +718,7 @@ service cloud.firestore {
             get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
             || get(/databases/$(database)/documents/rooms/$(roomId)).data.guestId == request.auth.uid
           );
-        allow create: if isSignedIn()
+        allow create: if isVerifiedUser()
           && isValidRoomCode(roomId)
           && isValidId(moveId)
           && isValidMove(incoming(), roomId)

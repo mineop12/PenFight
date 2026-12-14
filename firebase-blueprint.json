@@ -2,7 +2,7 @@
   "entities": {
     "PlayerProfile": {
       "title": "PlayerProfile",
-      "description": "Persistent player profile, pen unlocks, and career stats.",
+      "description": "Persistent owner-only player profile, pen unlocks, and career stats.",
       "type": "object",
       "properties": {
         "uid": {
@@ -49,9 +49,241 @@
       },
       "required": ["uid", "displayName", "profileColor", "selectedPenId", "unlockedPens", "wins", "losses", "knockouts", "updatedAt"]
     },
+    "FriendLink": {
+      "title": "FriendLink",
+      "description": "Owner-private friend pointer used to build the Friends-Only competitive leaderboard.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "friendUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "friendUid", "addedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public, PII-free competitive rank record with server-side validated XP, tier, and division.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "profileColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "selectedPenId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "rankXp": {
+          "type": "number"
+        },
+        "rankTier": {
+          "type": "string",
+          "enum": ["bronze", "silver", "gold", "platinum", "diamond", "master", "desk_legend"]
+        },
+        "rankDivision": {
+          "type": "number"
+        },
+        "rankedWins": {
+          "type": "number"
+        },
+        "rankedLosses": {
+          "type": "number"
+        },
+        "rankedKnockouts": {
+          "type": "number"
+        },
+        "lastClaimId": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "profileColor",
+        "selectedPenId",
+        "rankXp",
+        "rankTier",
+        "rankDivision",
+        "rankedWins",
+        "rankedLosses",
+        "rankedKnockouts",
+        "lastClaimId",
+        "isPublic",
+        "updatedAt"
+      ]
+    },
+    "RankedClaim": {
+      "title": "RankedClaim",
+      "description": "Immutable one-time ranked match settlement receipt preventing duplicate or forged XP claims.",
+      "type": "object",
+      "properties": {
+        "claimId": {
+          "type": "string",
+          "maxLength": 180,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z2-9]{6}$"
+        },
+        "matchNumber": {
+          "type": "number"
+        },
+        "slot": {
+          "type": "string",
+          "enum": ["p1", "p2"]
+        },
+        "won": {
+          "type": "boolean"
+        },
+        "knockouts": {
+          "type": "number"
+        },
+        "xpBefore": {
+          "type": "number"
+        },
+        "xpAfter": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "claimId",
+        "uid",
+        "roomCode",
+        "matchNumber",
+        "slot",
+        "won",
+        "knockouts",
+        "xpBefore",
+        "xpAfter",
+        "createdAt"
+      ]
+    },
+    "MatchmakingTicket": {
+      "title": "MatchmakingTicket",
+      "description": "Active skill-based ranked matchmaking ticket prioritizing similarly ranked opponents.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "profileColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "penId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "rankXp": {
+          "type": "number"
+        },
+        "rankTier": {
+          "type": "string",
+          "enum": ["bronze", "silver", "gold", "platinum", "diamond", "master", "desk_legend"]
+        },
+        "rankDivision": {
+          "type": "number"
+        },
+        "format": {
+          "type": "string",
+          "enum": ["classic", "bo3", "bo5"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["searching", "matched"]
+        },
+        "matchedRoomCode": {
+          "type": "string",
+          "maxLength": 6
+        },
+        "matchedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "heartbeatMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "profileColor",
+        "penId",
+        "rankXp",
+        "rankTier",
+        "rankDivision",
+        "format",
+        "status",
+        "matchedRoomCode",
+        "matchedBy",
+        "heartbeatMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "GameRoom": {
       "title": "GameRoom",
-      "description": "Real-time multiplayer Pen Fight private room state.",
+      "description": "Real-time multiplayer Pen Fight room state (ranked matchmaking or casual private room).",
       "type": "object",
       "properties": {
         "roomCode": {
@@ -68,6 +300,12 @@
         "guestId": {
           "type": "string",
           "maxLength": 128
+        },
+        "isRanked": {
+          "type": "boolean"
+        },
+        "matchNumber": {
+          "type": "number"
         },
         "status": {
           "type": "string",
@@ -133,6 +371,8 @@
       "required": [
         "roomCode",
         "hostId",
+        "isRanked",
+        "matchNumber",
         "status",
         "format",
         "targetWins",
@@ -192,11 +432,27 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/PlayerProfile" },
-      "description": "Owner-only player profile, unlocked pens, and stats."
+      "description": "Owner-only player profile, unlocked pens, and career stats."
+    },
+    "/users/{userId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendLink" },
+      "description": "Owner-private friend list entries used to build the Friends-Only Leaderboard."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public, PII-free competitive rank standings with server-side validated XP updates."
+    },
+    "/rankedClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/RankedClaim" },
+      "description": "Immutable one-time ranked match settlement receipt atomically paired with leaderboard XP updates."
+    },
+    "/matchmakingQueue/{userId}": {
+      "schema": { "$ref": "#/entities/MatchmakingTicket" },
+      "description": "Skill-based ranked matchmaking queue tickets."
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/GameRoom" },
-      "description": "Private 2-player multiplayer Pen Fight room addressed by 6-char room code."
+      "description": "2-player multiplayer Pen Fight room addressed by 6-char room code."
     },
     "/rooms/{roomId}/moves/{moveId}": {
       "schema": { "$ref": "#/entities/RoomMove" },

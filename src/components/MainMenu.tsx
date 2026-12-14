@@ -1,6 +1,7 @@
-import { Globe, MonitorSmartphone, Bot, Palette, Settings } from 'lucide-react';
+import { Globe, MonitorSmartphone, Bot, Palette, Settings, Trophy } from 'lucide-react';
 import { PenFightLogo } from './PenFightLogo';
 import { PenPreviewSvg } from './PenPreviewSvg';
+import { RankProgressCard } from './RankBadge';
 import { getPenById } from '../game/pens';
 import type { MatchFormat, PlayerProfileData } from '../game/types';
 
@@ -8,11 +9,13 @@ const TITLE_BG_URL = '/src/assets/images/title_notebook_bg_1797235387915.jpg';
 
 interface Props {
   profile: PlayerProfileData;
+  globalRankPosition: number | null;
   selectedFormat: MatchFormat;
   onSelectFormat: (format: MatchFormat) => void;
   onPlayOnline: () => void;
   onPlayLocal: () => void;
   onPlayPractice: () => void;
+  onOpenLeaderboard: () => void;
   onOpenCollection: () => void;
   onOpenSettings: () => void;
 }
@@ -25,11 +28,13 @@ const FORMAT_OPTIONS: Array<{ id: MatchFormat; label: string; detail: string }> 
 
 export function MainMenu({
   profile,
+  globalRankPosition,
   selectedFormat,
   onSelectFormat,
   onPlayOnline,
   onPlayLocal,
   onPlayPractice,
+  onOpenLeaderboard,
   onOpenCollection,
   onOpenSettings,
 }: Props) {
@@ -50,13 +55,15 @@ export function MainMenu({
 
       {/* Main Content Grid */}
       <div className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-10 flex flex-col lg:flex-row items-center justify-between gap-8">
-        {/* Left Calm Classroom Anchor / Equipped Pen Preview */}
+        {/* Left Calm Classroom Anchor / Profile & Competitive Rank Card */}
         <section className="w-full lg:w-[44%] flex flex-col items-start text-left">
           <div className="bg-[#fbf8f1]/95 border border-[#d8cdb8] rounded-xl px-5 py-4 shadow-xl max-w-md w-full">
             <PenFightLogo />
             <p className="mt-3 text-sm text-[#4a3e33] leading-relaxed">
               Flick your pen across the school desk and knock your rival off the edge. Aim off-center to whip spin shots, or slam straight through for a clean knockout.
             </p>
+
+            {/* Student Identity + Equipped Pen */}
             <div className="mt-4 pt-3 border-t border-[#e5dccb] flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -73,7 +80,20 @@ export function MainMenu({
                   {profile.wins} wins · {profile.knockouts} KOs · {profile.unlockedPens.length}/8 pens
                 </div>
               </div>
-              <PenPreviewSvg skin={equippedPen} accentColor={profile.profileColor} className="w-36 h-8 shrink-0" />
+              <PenPreviewSvg skin={equippedPen} accentColor={profile.profileColor} className="w-32 sm:w-36 h-8 shrink-0" />
+            </div>
+
+            {/* Competitive Rank Progress Card */}
+            <div className="mt-3">
+              <RankProgressCard
+                xp={profile.rankXp}
+                globalPosition={globalRankPosition}
+                rankedWins={profile.rankedWins}
+                rankedLosses={profile.rankedLosses}
+                rankedKnockouts={profile.rankedKnockouts}
+                compact
+                onOpenLeaderboard={onOpenLeaderboard}
+              />
             </div>
           </div>
         </section>
@@ -137,7 +157,7 @@ export function MainMenu({
                   <span>Play Online</span>
                 </span>
                 <span className="text-xs font-medium text-blue-100 whitespace-nowrap">
-                  Mobile &amp; PC Cross-Play
+                  Ranked &amp; Cross-Play
                 </span>
               </button>
 
@@ -163,21 +183,30 @@ export function MainMenu({
               </div>
             </div>
 
-            {/* Secondary Utilities: Pen Collection & Settings */}
-            <div className="mt-5 pt-4 border-t border-[#ded4c1] grid grid-cols-2 gap-3">
+            {/* Secondary Utilities: Leaderboard, Pen Collection & Settings */}
+            <div className="mt-5 pt-4 border-t border-[#ded4c1] grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={onOpenLeaderboard}
+                className="py-2.5 px-2.5 sm:px-3 rounded-lg bg-[#fef3c7] hover:bg-[#fde68a] border border-[#f59e0b]/70 text-[#78350f] font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Trophy className="w-4 h-4 text-[#b45309] shrink-0" aria-hidden="true" />
+                <span>Ranks</span>
+              </button>
+
               <button
                 type="button"
                 onClick={onOpenCollection}
-                className="py-2.5 px-4 rounded-lg bg-[#f3ecdc] hover:bg-[#ebe1cb] border border-[#d6cab2] text-[#1f1a16] font-semibold text-sm transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                className="py-2.5 px-2.5 sm:px-3 rounded-lg bg-[#f3ecdc] hover:bg-[#ebe1cb] border border-[#d6cab2] text-[#1f1a16] font-semibold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Palette className="w-4 h-4 text-[#1d4ed8] shrink-0" aria-hidden="true" />
-                <span>Pen Collection</span>
+                <span>Pen Case</span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="py-2.5 px-4 rounded-lg bg-[#f3ecdc] hover:bg-[#ebe1cb] border border-[#d6cab2] text-[#1f1a16] font-semibold text-sm transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                className="py-2.5 px-2.5 sm:px-3 rounded-lg bg-[#f3ecdc] hover:bg-[#ebe1cb] border border-[#d6cab2] text-[#1f1a16] font-semibold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Settings className="w-4 h-4 text-[#5a4d41] shrink-0" aria-hidden="true" />
                 <span>Settings</span>

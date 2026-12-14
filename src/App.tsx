@@ -9,6 +9,7 @@ import { PenCollectionModal } from './components/PenCollectionModal';
 import { SettingsModal } from './components/SettingsModal';
 import { MatchResultsModal } from './components/MatchResultsModal';
 import { PauseModal } from './components/PauseModal';
+import { LeaderboardModal } from './components/LeaderboardModal';
 import { computeUnlockedPens, getPenById } from './game/pens';
 import {
   computeCpuShot,
@@ -18,12 +19,13 @@ import {
   resolveTurnOutcome,
 } from './game/rules';
 import { soundEngine } from './game/sound';
-import type { PenFightScene, RoundLoadConfig, SceneCallbacks } from './game/PenFightScene';
+import type { PenFight3DScene, RoundLoadConfig, SceneCallbacks } from './game/PenFight3DScene';
 import type {
   CustomPenColors,
   FlickImpulse,
   GameMode,
   GameShellState,
+  LeaderboardEntry,
   MatchFormat,
   MatchStats,
   PenId,
@@ -53,6 +55,18 @@ import {
   updateParticipantReady,
   voteOnlineRematch,
 } from './multiplayer/roomService';
+import {
+  addFriendByUid,
+  ensureLeaderboardEntry,
+  fetchFriendIds,
+  fetchPlayerLeaderboardPosition,
+  settleRankedMatch,
+  startRankedMatchmaking,
+  syncLeaderboardCosmetics,
+  type MatchmakingStatusUpdate,
+  type RankedMatchmakingHandle,
+  type RankedSettlementOutcome,
+} from './multiplayer/rankedService';
 import {
   loadLocalProfile,
   loadLocalSettings,
@@ -84,10 +98,17 @@ export default function App() {
   // Modals
   const [showCollection, setShowCollection] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
 
-  // Firebase Auth & Online Room state
+  // Firebase Auth, Competitive Rank & Online Room state
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [leaderboardEntry, setLeaderboardEntry] = useState<LeaderboardEntry | null>(null);
+  const [globalRankPosition, setGlobalRankPosition] = useState<number | null>(null);
+  const [friendIds, setFriendIds] = useState<string[]>([]);
+  const [matchmakingStatus, setMatchmakingStatus] = useState<MatchmakingStatusUpdate | null>(null);
+  const [rankedSettlement, setRankedSettlement] = useState<RankedSettlementOutcome | null>(null);
+  const [rankedSettling, setRankedSettling] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [lobbyBusy, setLobbyBusy] = useState(false);
   const [inviteCodeFromUrl, setInviteCodeFromUrl] = useState<string>('');
@@ -101,10 +122,13 @@ export default function App() {
   const [roundBanner, setRoundBanner] = useState<string | null>(null);
   const [emojiBubble, setEmojiBubble] = useState<ActiveEmojiBubble | null>(null);
 
-  // Phaser imperative refs
-  const sceneRef = useRef<PenFightScene | null>(null);
+  // Three.js 3D arena imperative refs
+  const sceneRef = useRef<PenFight3DScene | null>(null);
   const lastAppliedOnlineShotSeqRef = useRef<number>(0);
   const lastSeenReactionSeqRef = useRef<number>(0);
+  const matchmakingHandleRef = useRef<RankedMatchmakingHandle | null>(null);
+  const settledClaimKeyRef = useRef<string>('');
+  const autoStartedRankedRoomRef = useRef<string>('');
   const onlineRoomRef = useRef<RoomState | null>(null);
   const localMatchRef = useRef<LocalMatchState | null>(null);
   const profileRef = useRef<PlayerProfileData>(profile);
@@ -133,51 +157,112 @@ export default function App() {
       setAuthUser(user);
       setAuthLoading(false);
       if (user) {
-        void loadCloudProfile(user.uid)
-          .then((cloud) => {
+        void (async () => {
+          let syncedProfile = profileRef.current;
+          try {
+            const cloud = await loadCloudProfile(user.uid);
             if (cloud) {
-              setProfile((prev) => {
-                const merged: PlayerProfileData = {
-                  ...prev,
-                  ...cloud,
-                  uid: user.uid,
-                  unlockedPens: computeUnlockedPens({
-                    wins: Math.max(prev.wins, cloud.wins),
-                    knockouts: Math.max(prev.knockouts, cloud.knockouts),
-                    unlockedPens: [...prev.unlockedPens, ...cloud.unlockedPens],
-                  }),
-                };
-                saveLocalProfile(merged);
-                return merged;
-              });
+              const merged: PlayerProfileData = {
+                ...profileRef.current,
+                ...cloud,
+                uid: user.uid,
+                unlockedPens: computeUnlockedPens({
+                  wins: Math.max(profileRef.current.wins, cloud.wins),
+                  knockouts: Math.max(profileRef.current.knockouts, cloud.knockouts),
+                  unlockedPens: [...profileRef.current.unlockedPens, ...cloud.unlockedPens],
+                }),
+              };
+              syncedProfile = merged;
+              setProfile(merged);
+              saveLocalProfile(merged);
             } else {
-              const fallbackName = user.displayName?.trim().slice(0, 24) || profileRef.current.displayName;
-              const next = { ...profileRef.current, uid: user.uid, displayName: fallbackName };
+              const fallbackName =
+                user.displayName?.trim().slice(0, 24) || profileRef.current.displayName;
+              const next: PlayerProfileData = {
+                ...profileRef.current,
+                uid: user.uid,
+                displayName: fallbackName,
+              };
+              syncedProfile = next;
               setProfile(next);
               saveLocalProfile(next);
               void saveCloudProfile(next).catch(() => {});
             }
-          })
-          .catch(() => {});
+          } catch {
+            // Continue even if profile doc hasn't been created yet
+          }
+
+          // Sync server-authoritative Competitive Rank from /leaderboard/{uid}
+          try {
+            const entry = await ensureLeaderboardEntry(syncedProfile);
+            if (entry) {
+              setLeaderboardEntry(entry);
+              setProfile((prev) => {
+                const withRank: PlayerProfileData = {
+                  ...prev,
+                  uid: user.uid,
+                  rankXp: entry.rankXp,
+                  rankedWins: entry.rankedWins,
+                  rankedLosses: entry.rankedLosses,
+                  rankedKnockouts: entry.rankedKnockouts,
+                };
+                saveLocalProfile(withRank);
+                return withRank;
+              });
+              const [pos, fIds] = await Promise.all([
+                fetchPlayerLeaderboardPosition(entry.rankXp),
+                fetchFriendIds(user.uid).catch(() => []),
+              ]);
+              setGlobalRankPosition(pos);
+              setFriendIds(fIds);
+            }
+          } catch {
+            // Non-fatal on offline / restricted view
+          }
+        })();
+      } else {
+        setLeaderboardEntry(null);
+        setGlobalRankPosition(null);
+        setFriendIds([]);
+        if (matchmakingHandleRef.current) {
+          void matchmakingHandleRef.current.cancel();
+          matchmakingHandleRef.current = null;
+          setMatchmakingStatus(null);
+        }
       }
     });
     return unsub;
   }, []);
 
-  const persistProfile = useCallback((updater: (prev: PlayerProfileData) => PlayerProfileData) => {
-    setProfile((prev) => {
-      const nextRaw = updater(prev);
-      const next: PlayerProfileData = {
-        ...nextRaw,
-        unlockedPens: computeUnlockedPens(nextRaw),
-      };
-      saveLocalProfile(next);
-      if (authUser) {
-        void saveCloudProfile({ ...next, uid: authUser.uid }).catch(() => {});
+  // Ensure any active ranked matchmaking ticket is cleaned up on unmount
+  useEffect(() => {
+    return () => {
+      if (matchmakingHandleRef.current) {
+        void matchmakingHandleRef.current.cancel();
+        matchmakingHandleRef.current = null;
       }
-      return next;
-    });
-  }, [authUser]);
+    };
+  }, []);
+
+  const persistProfile = useCallback(
+    (updater: (prev: PlayerProfileData) => PlayerProfileData) => {
+      setProfile((prev) => {
+        const nextRaw = updater(prev);
+        const next: PlayerProfileData = {
+          ...nextRaw,
+          unlockedPens: computeUnlockedPens(nextRaw),
+        };
+        saveLocalProfile(next);
+        if (authUser) {
+          const withUid = { ...next, uid: authUser.uid };
+          void saveCloudProfile(withUid).catch(() => {});
+          void syncLeaderboardCosmetics(withUid);
+        }
+        return next;
+      });
+    },
+    [authUser]
+  );
 
   const showFloatingEmoji = useCallback((slot: PlayerSlot, emoji: string) => {
     soundEngine.playEmojiPop();
@@ -253,7 +338,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
-      if (shellStateRef.current === 'title' && !showCollection && !showSettings) {
+      if (shellStateRef.current === 'title' && !showCollection && !showSettings && !showLeaderboard) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           startOfflineMatch('practice', selectedFormat);
@@ -266,6 +351,8 @@ export default function App() {
           e.preventDefault();
           if (showSettings) {
             setShowSettings(false);
+          } else if (showLeaderboard) {
+            setShowLeaderboard(false);
           } else {
             setShellState((s) => (s === 'playing' ? 'paused' : 'playing'));
           }
@@ -277,7 +364,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedFormat, showCollection, showSettings, startOfflineMatch]);
+  }, [selectedFormat, showCollection, showLeaderboard, showSettings, startOfflineMatch]);
 
   // CPU turn automation for Practice mode
   useEffect(() => {
@@ -348,6 +435,19 @@ export default function App() {
           if (shellStateRef.current !== 'waiting') {
             setShellState('waiting');
           }
+          // Auto-start skill-matched Ranked Rooms once guest connects
+          const autoKey = `${room.roomCode}_m${room.matchNumber || 1}`;
+          if (
+            room.isRanked &&
+            room.guestId &&
+            onlineSlot === 'p1' &&
+            autoStartedRankedRoomRef.current !== autoKey
+          ) {
+            autoStartedRankedRoomRef.current = autoKey;
+            void startOnlineMatch(room).catch(() => {
+              autoStartedRankedRoomRef.current = '';
+            });
+          }
           return;
         }
 
@@ -356,6 +456,8 @@ export default function App() {
             soundEngine.startAmbience();
             lastAppliedOnlineShotSeqRef.current = room.lastShot?.seq ?? 0;
             setRoundBanner(null);
+            setRankedSettlement(null);
+            setRankedSettling(false);
             setMatchSessionKey((k) => k + 1);
             setShellState('playing');
           }
@@ -392,6 +494,48 @@ export default function App() {
               knockouts: prev.knockouts + room.scores[onlineSlot],
             }));
             setShellState('gameover');
+
+            // ONLY online ranked matches affect Competitive Rank XP (server-validated via firestore.rules)
+            if (room.isRanked) {
+              const claimKey = `${room.roomCode}_m${room.matchNumber || 1}`;
+              if (settledClaimKeyRef.current !== claimKey) {
+                settledClaimKeyRef.current = claimKey;
+                setRankedSettling(true);
+                void settleRankedMatch(room, onlineSlot, profileRef.current)
+                  .then(async (outcome) => {
+                    if (!outcome) return;
+                    setRankedSettlement(outcome);
+                    setLeaderboardEntry(outcome.entry);
+                    persistProfile((prev) => ({
+                      ...prev,
+                      rankXp: outcome.entry.rankXp,
+                      rankedWins: outcome.entry.rankedWins,
+                      rankedLosses: outcome.entry.rankedLosses,
+                      rankedKnockouts: outcome.entry.rankedKnockouts,
+                    }));
+                    const pos = await fetchPlayerLeaderboardPosition(outcome.entry.rankXp);
+                    setGlobalRankPosition(pos);
+
+                    if (!outcome.alreadyClaimed) {
+                      if (outcome.calculation.outcome === 'promoted') {
+                        window.setTimeout(() => {
+                          soundEngine.playRankPromotion(outcome.calculation.tierChanged);
+                        }, 380);
+                      } else if (outcome.calculation.outcome === 'demoted') {
+                        window.setTimeout(() => {
+                          soundEngine.playRankDemotion();
+                        }, 380);
+                      }
+                    }
+                  })
+                  .catch((err) => {
+                    console.error('Ranked settlement failed:', err);
+                  })
+                  .finally(() => {
+                    setRankedSettling(false);
+                  });
+              }
+            }
           }
         }
       },
@@ -636,7 +780,62 @@ export default function App() {
     },
   };
 
-  // Online Lobby Handlers
+  // Online Lobby & Ranked Matchmaking Handlers
+  const handleCancelRankedMatchmaking = useCallback(async () => {
+    if (matchmakingHandleRef.current) {
+      const handle = matchmakingHandleRef.current;
+      matchmakingHandleRef.current = null;
+      await handle.cancel();
+    }
+    setMatchmakingStatus(null);
+  }, []);
+
+  const handleStartRankedMatchmaking = async () => {
+    setLobbyBusy(true);
+    setLobbyError(null);
+    await handleCancelRankedMatchmaking();
+    try {
+      const handle = await startRankedMatchmaking({
+        profile: profileRef.current,
+        format: selectedFormat,
+        onStatus: (update) => {
+          setMatchmakingStatus(update);
+        },
+        onMatched: (room, slot) => {
+          matchmakingHandleRef.current = null;
+          setMatchmakingStatus(null);
+          setRankedSettlement(null);
+          setRankedSettling(false);
+          setOnlineSlot(slot);
+          setOnlineRoom(room);
+          setLocalMatch(null);
+          setShellState(room.status === 'playing' ? 'playing' : 'waiting');
+        },
+        onError: (msg) => {
+          matchmakingHandleRef.current = null;
+          setMatchmakingStatus(null);
+          setLobbyError(msg);
+        },
+      });
+      matchmakingHandleRef.current = handle;
+    } catch (err) {
+      setLobbyError(err instanceof Error ? err.message : 'Unable to enter Ranked Matchmaking.');
+      setMatchmakingStatus(null);
+    } finally {
+      setLobbyBusy(false);
+    }
+  };
+
+  const handleAddFriend = async (friendUid: string) => {
+    if (!authUser) return;
+    try {
+      await addFriendByUid(authUser.uid, friendUid);
+      setFriendIds((prev) => (prev.includes(friendUid) ? prev : [...prev, friendUid]));
+    } catch (err) {
+      setLobbyError(err instanceof Error ? err.message : 'Unable to add friend.');
+    }
+  };
+
   const handleSignInGoogle = async () => {
     setLobbyBusy(true);
     setLobbyError(null);
@@ -646,10 +845,13 @@ export default function App() {
   };
 
   const handleCreateRoom = async () => {
+    await handleCancelRankedMatchmaking();
     setLobbyBusy(true);
     setLobbyError(null);
     try {
-      const room = await createPrivateRoom(profile, selectedFormat);
+      // Private friend rooms are always Friendly (isRanked: false)
+      const room = await createPrivateRoom(profile, selectedFormat, false);
+      setRankedSettlement(null);
       setOnlineSlot('p1');
       setOnlineRoom(room);
       setLocalMatch(null);
@@ -662,6 +864,7 @@ export default function App() {
   };
 
   const handleJoinRoom = async (code: string) => {
+    await handleCancelRankedMatchmaking();
     setLobbyBusy(true);
     setLobbyError(null);
     try {
@@ -671,6 +874,7 @@ export default function App() {
       } catch {
         // ignore
       }
+      setRankedSettlement(null);
       setOnlineSlot(slot);
       setOnlineRoom(room);
       setLocalMatch(null);
@@ -683,6 +887,7 @@ export default function App() {
   };
 
   const handleLeaveOnlineRoom = async () => {
+    await handleCancelRankedMatchmaking();
     if (!onlineRoom) {
       setShellState('title');
       return;
@@ -695,6 +900,8 @@ export default function App() {
     } finally {
       setLobbyBusy(false);
       setOnlineRoom(null);
+      setRankedSettlement(null);
+      setRankedSettling(false);
       soundEngine.stopAmbience();
       setShellState('title');
     }
@@ -719,8 +926,10 @@ export default function App() {
       };
       return {
         mode: 'online' as GameMode,
+        isRanked: Boolean(onlineRoom.isRanked),
         format: onlineRoom.format,
         roomCode: onlineRoom.roomCode,
+        opponentUid: onlineSlot === 'p1' ? onlineRoom.guestId : onlineRoom.hostId,
         p1Name: onlineRoom.hostProfile.displayName,
         p2Name: onlineRoom.guestProfile?.displayName ?? 'Challenger',
         p1Color: onlineRoom.hostProfile.profileColor,
@@ -752,8 +961,10 @@ export default function App() {
       };
       return {
         mode: localMatch.mode as GameMode,
+        isRanked: false,
         format: localMatch.format,
         roomCode: undefined,
+        opponentUid: null,
         p1Name: profile.displayName,
         p2Name: localMatch.p2Name,
         p1Color: profile.profileColor,
@@ -788,6 +999,7 @@ export default function App() {
       {shellState === 'title' && (
         <MainMenu
           profile={profile}
+          globalRankPosition={globalRankPosition}
           selectedFormat={selectedFormat}
           onSelectFormat={setSelectedFormat}
           onPlayOnline={() => {
@@ -796,6 +1008,7 @@ export default function App() {
           }}
           onPlayLocal={() => startOfflineMatch('local', selectedFormat)}
           onPlayPractice={() => startOfflineMatch('practice', selectedFormat)}
+          onOpenLeaderboard={() => setShowLeaderboard(true)}
           onOpenCollection={() => setShowCollection(true)}
           onOpenSettings={() => setShowSettings(true)}
         />
@@ -806,14 +1019,25 @@ export default function App() {
           user={authUser}
           authLoading={authLoading}
           profile={profile}
+          globalRankPosition={globalRankPosition}
           selectedFormat={selectedFormat}
           initialRoomCode={inviteCodeFromUrl}
+          matchmakingStatus={matchmakingStatus}
           onSelectFormat={setSelectedFormat}
           onSignInGoogle={handleSignInGoogle}
-          onSignOut={signOutAccount}
+          onSignOut={async () => {
+            await handleCancelRankedMatchmaking();
+            await signOutAccount();
+          }}
+          onStartRankedMatchmaking={handleStartRankedMatchmaking}
+          onCancelRankedMatchmaking={handleCancelRankedMatchmaking}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
-          onBack={() => setShellState('title')}
+          onOpenLeaderboard={() => setShowLeaderboard(true)}
+          onBack={() => {
+            void handleCancelRankedMatchmaking();
+            setShellState('title');
+          }}
           errorMessage={lobbyError}
           busy={lobbyBusy}
         />
@@ -823,6 +1047,13 @@ export default function App() {
         <WaitingRoom
           room={onlineRoom}
           localSlot={onlineSlot}
+          isFriendWithOpponent={Boolean(
+            (onlineSlot === 'p1' ? onlineRoom.guestId : onlineRoom.hostId) &&
+              friendIds.includes(
+                (onlineSlot === 'p1' ? onlineRoom.guestId : onlineRoom.hostId) as string
+              )
+          )}
+          onAddFriend={authUser ? handleAddFriend : undefined}
           busy={lobbyBusy}
           onToggleReady={async () => {
             const curReady =
@@ -867,6 +1098,10 @@ export default function App() {
           sceneRef={sceneRef}
           callbacksRef={sceneCallbacksRef}
           onSendEmoji={handleSendEmoji}
+          onChangeCameraAngle={(cameraAngle) => {
+            soundEngine.playCameraSwitch();
+            setSettings((s) => ({ ...s, cameraAngle }));
+          }}
           onToggleMute={() => setSettings((s) => ({ ...s, muted: !s.muted }))}
           onTogglePause={() => setShellState((s) => (s === 'playing' ? 'paused' : 'playing'))}
         />
@@ -897,6 +1132,7 @@ export default function App() {
       {shellState === 'gameover' && activeArenaData && activeArenaData.winner && (
         <MatchResultsModal
           mode={activeArenaData.mode}
+          isRanked={activeArenaData.isRanked}
           winner={activeArenaData.winner}
           localSlot={activeArenaData.localSlot}
           p1Name={activeArenaData.p1Name}
@@ -904,6 +1140,15 @@ export default function App() {
           scores={activeArenaData.scores}
           stats={activeArenaData.stats}
           rematchVotes={activeArenaData.rematchVotes}
+          rankedSettlement={rankedSettlement}
+          rankedSettling={rankedSettling}
+          globalRankPosition={globalRankPosition}
+          opponentUid={activeArenaData.opponentUid}
+          isFriendWithOpponent={Boolean(
+            activeArenaData.opponentUid && friendIds.includes(activeArenaData.opponentUid)
+          )}
+          onAddFriend={authUser ? handleAddFriend : undefined}
+          onOpenLeaderboard={() => setShowLeaderboard(true)}
           onRematch={() => {
             if (onlineRoom) {
               void voteOnlineRematch(onlineRoom, onlineSlot);
@@ -923,11 +1168,23 @@ export default function App() {
         />
       )}
 
+      {showLeaderboard && (
+        <LeaderboardModal
+          user={authUser}
+          profile={profile}
+          myEntry={leaderboardEntry}
+          globalPosition={globalRankPosition}
+          onFriendsUpdated={setFriendIds}
+          onSignInGoogle={handleSignInGoogle}
+          onClose={() => setShowLeaderboard(false)}
+        />
+      )}
+
       {showCollection && (
         <PenCollectionModal
           profile={profile}
           onSelectPen={(penId: PenId) => {
-            soundEngine.playPenClick();
+            soundEngine.playPenClick(getPenById(penId).style);
             persistProfile((prev) => ({ ...prev, selectedPenId: penId }));
           }}
           onChangeCustomColors={(customPenColors: CustomPenColors) => {

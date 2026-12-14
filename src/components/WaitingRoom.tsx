@@ -1,12 +1,27 @@
 import { useState } from 'react';
-import { Check, Copy, Link2, LogOut, Play, Share2, Wifi, WifiOff } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Link2,
+  LogOut,
+  Play,
+  Share2,
+  Swords,
+  UserCheck,
+  UserPlus,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import { PenPreviewSvg } from './PenPreviewSvg';
+import { RankBadge } from './RankBadge';
 import { getPenById } from '../game/pens';
 import type { PlayerSlot, RoomState } from '../game/types';
 
 interface Props {
   room: RoomState;
   localSlot: PlayerSlot;
+  isFriendWithOpponent?: boolean;
+  onAddFriend?: (uid: string) => Promise<void>;
   onToggleReady: () => Promise<void>;
   onStartMatch: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;
@@ -16,31 +31,33 @@ interface Props {
 export function WaitingRoom({
   room,
   localSlot,
+  isFriendWithOpponent = false,
+  onAddFriend,
   onToggleReady,
   onStartMatch,
   onLeaveRoom,
   busy,
 }: Props) {
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
+  const [addingFriend, setAddingFriend] = useState(false);
 
   const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${room.roomCode}`;
   const isHost = localSlot === 'p1';
   const myProfile = isHost ? room.hostProfile : room.guestProfile;
   const bothPresent = Boolean(room.guestProfile && room.guestId);
   const bothReady = Boolean(room.hostProfile.ready && room.guestProfile?.ready);
+  const opponentUid = isHost ? room.guestId : room.hostId;
 
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const handleCopy = async (text: string, kind: 'code' | 'link') => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedType(kind);
-      window.setTimeout(() => setCopiedType(null), 1800);
     } catch {
       // Fallback if clipboard API restricted
-      setCopiedType(kind);
-      window.setTimeout(() => setCopiedType(null), 1800);
     }
+    setCopiedType(kind);
+    window.setTimeout(() => setCopiedType(null), 1800);
   };
 
   const handleShareInvite = async () => {
@@ -56,6 +73,16 @@ export function WaitingRoom({
       });
     } catch {
       // User dismissed share sheet
+    }
+  };
+
+  const handleAddOpponent = async () => {
+    if (!opponentUid || !onAddFriend || addingFriend) return;
+    setAddingFriend(true);
+    try {
+      await onAddFriend(opponentUid);
+    } finally {
+      setAddingFriend(false);
     }
   };
 
@@ -85,7 +112,20 @@ export function WaitingRoom({
       <div className="relative z-10 notebook-paper w-full max-w-2xl rounded-xl border border-[#d6cab2] shadow-2xl p-5 sm:p-8 pl-11 sm:pl-16 text-[#1f1a16]">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <div>
-            <h1 className="font-hand text-3xl sm:text-4xl font-bold text-[#1e3a8a]">Waiting Room</h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="font-hand text-3xl sm:text-4xl font-bold text-[#1e3a8a]">
+                {room.isRanked ? 'Ranked Match Ready' : 'Waiting Room'}
+              </h1>
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                  room.isRanked
+                    ? 'bg-[#dbeafe] text-[#1e40af] border-[#93c5fd]'
+                    : 'bg-[#ede5d4] text-[#5a4d41] border-[#d6cab2]'
+                }`}
+              >
+                {room.isRanked ? 'Competitive Ranked' : 'Friendly · Unranked'}
+              </span>
+            </div>
             <p className="text-xs font-medium text-[#6b5c4d] mt-0.5">
               {formatLabel} · Cross-play ready (Mobile &amp; PC)
             </p>
@@ -101,57 +141,71 @@ export function WaitingRoom({
           </button>
         </div>
 
-        {/* 6-Character Room Code Plaque */}
-        <div className="p-4 sm:p-5 rounded-xl bg-[#f3ecdc] border border-[#d5c8b0] flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
-          <div>
-            <span className="block text-xs font-semibold text-[#6b5c4d]">Private Room Code</span>
-            <span
-              data-testid="room-code-display"
-              className="font-mono-code text-3xl sm:text-4xl font-bold tracking-[0.22em] text-[#1f1a16] select-all"
-            >
-              {room.roomCode}
-            </span>
+        {/* Ranked Notice OR Private 6-Character Room Code Plaque */}
+        {room.isRanked ? (
+          <div className="p-4 rounded-xl bg-[#eff6ff] border border-[#93c5fd] flex items-center gap-3 mb-6">
+            <Swords className="w-6 h-6 text-[#1d4ed8] shrink-0" aria-hidden="true" />
+            <div className="text-xs sm:text-sm text-[#1e3a8a]">
+              <p className="font-bold">Ranked Opponent Found · Room {room.roomCode}</p>
+              <p className="text-xs text-[#3b5998] mt-0.5">
+                {bothPresent
+                  ? 'Both competitors connected — launching desk arena!'
+                  : 'Waiting for matched opponent to finish connecting…'}
+              </p>
+            </div>
           </div>
+        ) : (
+          <div className="p-4 sm:p-5 rounded-xl bg-[#f3ecdc] border border-[#d5c8b0] flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
+            <div>
+              <span className="block text-xs font-semibold text-[#6b5c4d]">Private Room Code</span>
+              <span
+                data-testid="room-code-display"
+                className="font-mono-code text-3xl sm:text-4xl font-bold tracking-[0.22em] text-[#1f1a16] select-all"
+              >
+                {room.roomCode}
+              </span>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => void handleCopy(room.roomCode, 'code')}
-              className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-white hover:bg-[#faf6ee] border border-[#cbbda3] text-xs font-semibold text-[#1f1a16] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              {copiedType === 'code' ? (
-                <Check className="w-3.5 h-3.5 text-[#15803d]" aria-hidden="true" />
-              ) : (
-                <Copy className="w-3.5 h-3.5 text-[#5a4d41]" aria-hidden="true" />
-              )}
-              <span>{copiedType === 'code' ? 'Copied' : 'Copy Code'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleCopy(inviteUrl, 'link')}
-              className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-[#1d4ed8] hover:bg-[#1e40af] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              {copiedType === 'link' ? (
-                <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span>{copiedType === 'link' ? 'Link Copied' : 'Copy Link'}</span>
-            </button>
-
-            {canNativeShare && (
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
-                onClick={() => void handleShareInvite()}
-                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-[#15803d] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                onClick={() => void handleCopy(room.roomCode, 'code')}
+                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-white hover:bg-[#faf6ee] border border-[#cbbda3] text-xs font-semibold text-[#1f1a16] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Share</span>
+                {copiedType === 'code' ? (
+                  <Check className="w-3.5 h-3.5 text-[#15803d]" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-[#5a4d41]" aria-hidden="true" />
+                )}
+                <span>{copiedType === 'code' ? 'Copied' : 'Copy Code'}</span>
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={() => void handleCopy(inviteUrl, 'link')}
+                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-[#1d4ed8] hover:bg-[#1e40af] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {copiedType === 'link' ? (
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{copiedType === 'link' ? 'Link Copied' : 'Copy Link'}</span>
+              </button>
+
+              {canNativeShare && (
+                <button
+                  type="button"
+                  onClick={() => void handleShareInvite()}
+                  className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-[#15803d] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Share</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Two Player Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
@@ -182,6 +236,10 @@ export function WaitingRoom({
               <span className="font-bold text-base truncate">{room.hostProfile.displayName}</span>
             </div>
 
+            <div className="mt-2">
+              <RankBadge xp={room.hostProfile.rankXp ?? 0} showXp compact />
+            </div>
+
             <div className="my-3">
               <PenPreviewSvg
                 skin={p1Skin}
@@ -190,8 +248,30 @@ export function WaitingRoom({
               />
             </div>
 
-            <div className="text-xs font-semibold text-[#5a4d41]">
-              {room.hostProfile.ready ? '✓ Ready to battle' : 'Not ready yet'}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#5a4d41]">
+                {room.hostProfile.ready ? '✓ Ready to battle' : 'Not ready yet'}
+              </span>
+              {!isHost && onAddFriend && (
+                <button
+                  type="button"
+                  disabled={isFriendWithOpponent || addingFriend}
+                  onClick={() => void handleAddOpponent()}
+                  className="text-[11px] font-bold px-2 py-1 rounded bg-[#f3ecdc] hover:bg-[#e5dac2] disabled:opacity-60 text-[#1f1a16] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {isFriendWithOpponent ? (
+                    <>
+                      <UserCheck className="w-3 h-3 text-[#15803d]" aria-hidden="true" />
+                      <span>Friends</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-3 h-3 text-[#1d4ed8]" aria-hidden="true" />
+                      <span>{addingFriend ? 'Adding…' : 'Add Friend'}</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
@@ -229,6 +309,11 @@ export function WaitingRoom({
                     {room.guestProfile.displayName}
                   </span>
                 </div>
+
+                <div className="mt-2">
+                  <RankBadge xp={room.guestProfile.rankXp ?? 0} showXp compact />
+                </div>
+
                 <div className="my-3">
                   <PenPreviewSvg
                     skin={p2Skin}
@@ -236,18 +321,43 @@ export function WaitingRoom({
                     className="w-full h-9"
                   />
                 </div>
-                <div className="text-xs font-semibold text-[#5a4d41]">
-                  {room.guestProfile.ready ? '✓ Ready to battle' : 'Waiting for ready…'}
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#5a4d41]">
+                    {room.guestProfile.ready ? '✓ Ready to battle' : 'Waiting for ready…'}
+                  </span>
+                  {isHost && onAddFriend && (
+                    <button
+                      type="button"
+                      disabled={isFriendWithOpponent || addingFriend}
+                      onClick={() => void handleAddOpponent()}
+                      className="text-[11px] font-bold px-2 py-1 rounded bg-[#f3ecdc] hover:bg-[#e5dac2] disabled:opacity-60 text-[#1f1a16] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {isFriendWithOpponent ? (
+                        <>
+                          <UserCheck className="w-3 h-3 text-[#15803d]" aria-hidden="true" />
+                          <span>Friends</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserPlus className="w-3 h-3 text-[#1d4ed8]" aria-hidden="true" />
+                          <span>{addingFriend ? 'Adding…' : 'Add Friend'}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </>
             ) : (
               <div className="py-6 text-center">
                 <p className="text-sm font-semibold text-[#5a4d41]">
-                  Waiting for friend to join…
+                  {room.isRanked ? 'Connecting ranked rival…' : 'Waiting for friend to join…'}
                 </p>
-                <p className="text-xs text-[#7c6d5c] mt-1">
-                  Send them code <strong className="font-mono-code">{room.roomCode}</strong>
-                </p>
+                {!room.isRanked && (
+                  <p className="text-xs text-[#7c6d5c] mt-1">
+                    Send them code <strong className="font-mono-code">{room.roomCode}</strong>
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -271,12 +381,16 @@ export function WaitingRoom({
           {isHost && (
             <button
               type="button"
-              disabled={busy || !bothPresent || !bothReady}
+              disabled={busy || !bothPresent || (!room.isRanked && !bothReady)}
               onClick={() => void onStartMatch()}
               className="w-full sm:flex-1 py-3 px-5 rounded-xl bg-[#15803d] hover:bg-[#166534] disabled:opacity-45 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Play className="w-4 h-4" aria-hidden="true" />
-              <span>{bothPresent && bothReady ? 'Start Desk Match' : 'Waiting for Ready'}</span>
+              <span>
+                {bothPresent && (room.isRanked || bothReady)
+                  ? 'Start Desk Match'
+                  : 'Waiting for Ready'}
+              </span>
             </button>
           )}
         </div>
