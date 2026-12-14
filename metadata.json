@@ -1,0 +1,6 @@
+{
+  "name": "PEN FIGHT",
+  "description": "Real-time online multiplayer school desk pen fight game with 2D Matter.js physics, custom pens, and private rooms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

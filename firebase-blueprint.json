@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Persistent player profile, pen unlocks, and career stats.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "profileColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "selectedPenId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "unlockedPens": {
+          "type": "array",
+          "description": "Bounded list of unlocked pen IDs (max 16)."
+        },
+        "customPenColors": {
+          "type": "object",
+          "description": "Custom palette for custom colourful pen."
+        },
+        "wins": {
+          "type": "number"
+        },
+        "losses": {
+          "type": "number"
+        },
+        "knockouts": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "profileColor", "selectedPenId", "unlockedPens", "wins", "losses", "knockouts", "updatedAt"]
+    },
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "Real-time multiplayer Pen Fight private room state.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z2-9]{6}$"
+        },
+        "hostId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "guestId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "playing", "finished"]
+        },
+        "format": {
+          "type": "string",
+          "enum": ["classic", "bo3", "bo5"]
+        },
+        "targetWins": {
+          "type": "number"
+        },
+        "turn": {
+          "type": "string",
+          "enum": ["p1", "p2"]
+        },
+        "turnSeq": {
+          "type": "number"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["aiming", "resolving", "round_over", "match_over"]
+        },
+        "roundNumber": {
+          "type": "number"
+        },
+        "scores": {
+          "type": "object"
+        },
+        "hostProfile": {
+          "type": "object"
+        },
+        "guestProfile": {
+          "type": "object"
+        },
+        "penStates": {
+          "type": "object"
+        },
+        "lastShot": {
+          "type": "object"
+        },
+        "lastReaction": {
+          "type": "object"
+        },
+        "winner": {
+          "type": "string"
+        },
+        "rematchVotes": {
+          "type": "object"
+        },
+        "stats": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostId",
+        "status",
+        "format",
+        "targetWins",
+        "turn",
+        "turnSeq",
+        "phase",
+        "roundNumber",
+        "scores",
+        "hostProfile",
+        "penStates",
+        "rematchVotes",
+        "stats",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomMove": {
+      "title": "RoomMove",
+      "description": "Immutable move record for a flick turn inside a room.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z2-9]{6}$"
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slot": {
+          "type": "string",
+          "enum": ["p1", "p2"]
+        },
+        "turnSeq": {
+          "type": "number"
+        },
+        "vx": {
+          "type": "number"
+        },
+        "vy": {
+          "type": "number"
+        },
+        "spin": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "playerId", "slot", "turnSeq", "vx", "vy", "spin", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Owner-only player profile, unlocked pens, and stats."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GameRoom" },
+      "description": "Private 2-player multiplayer Pen Fight room addressed by 6-char room code."
+    },
+    "/rooms/{roomId}/moves/{moveId}": {
+      "schema": { "$ref": "#/entities/RoomMove" },
+      "description": "Immutable turn-validated flick log for anti-cheat audit and replay."
+    }
+  }
+}

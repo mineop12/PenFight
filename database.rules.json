@@ -1,0 +1,18 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "$roomCode": {
+        ".read": "auth != null && ($roomCode.matches(/^[A-Z2-9]{6}$/) && (!data.exists() || data.child('hostId').val() == auth.uid || data.child('guestId').val() == auth.uid || data.child('guestId').val() == ''))",
+        ".write": "auth != null && $roomCode.matches(/^[A-Z2-9]{6}$/) && ((!data.exists() && newData.child('hostId').val() == auth.uid) || (data.exists() && (data.child('hostId').val() == auth.uid || data.child('guestId').val() == auth.uid || (data.child('status').val() == 'waiting' && data.child('guestId').val() == '' && newData.child('guestId').val() == auth.uid))))",
+        "hostId": {
+          ".validate": "newData.isString() && (!data.exists() || newData.val() == data.val())"
+        },
+        "lastShot": {
+          ".validate": "!newData.exists() || (newData.hasChildren(['by', 'seq', 'vx', 'vy', 'spin']) && ((newData.child('by').val() == 'p1' && data.parent().child('hostId').val() == auth.uid && data.parent().child('turn').val() == 'p1') || (newData.child('by').val() == 'p2' && data.parent().child('guestId').val() == auth.uid && data.parent().child('turn').val() == 'p2')) && newData.child('vx').val() >= -60 && newData.child('vx').val() <= 60 && newData.child('vy').val() >= -60 && newData.child('vy').val() <= 60)"
+        }
+      }
+    }
+  }
+}

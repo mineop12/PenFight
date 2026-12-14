@@ -1,0 +1,785 @@
+import {
+  GoogleAuthProvider,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import {
+  onDisconnect,
+  onValue,
+  ref as rtdbRef,
+  remove as rtdbRemove,
+  set as rtdbSet,
+  update as rtdbUpdate,
+} from 'firebase/database';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  hasRealtimeDatabaseUrl,
+  isFirebaseConfigured,
+  OperationType,
+  rtdb,
+} from '../firebase/config';
+import {
+  generateRoomCode,
+  getInitialPenStates,
+  getTargetWinsForFormat,
+  isValidRoomCodeFormat,
+  validateOnlineTurnMove,
+} from '../game/rules';
+import { computeUnlockedPens, DEFAULT_CUSTOM_COLORS } from '../game/pens';
+import type {
+  FlickImpulse,
+  MatchFormat,
+  MatchStats,
+  ParticipantProfile,
+  PenPhysicsState,
+  PlayerProfileData,
+  PlayerSlot,
+  RoomState,
+} from '../game/types';
+
+export type AuthModeResult =
+  | { ok: true; user: User; method: 'google' }
+  | { ok: false; code: string; message: string };
+
+export function subscribeAuth(cb: (user: User | null) => void): () => void {
+  if (!auth) {
+    cb(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, cb);
+}
+
+export async function completePendingRedirectSignIn(): Promise<void> {
+  if (!auth) return;
+  try {
+    await getRedirectResult(auth);
+  } catch {
+    // Non-fatal: auth state listener remains authoritative
+  }
+}
+
+export async function signInWithGoogleAccount(): Promise<AuthModeResult> {
+  if (!auth) {
+    return { ok: false, code: 'not-configured', message: 'Firebase is not configured.' };
+  }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    return { ok: true, user: cred.user, method: 'google' };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? 'auth-error';
+    // Mobile browsers / in-app webviews often block popups — gracefully fall back to redirect
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      try {
+        await signInWithRedirect(auth, provider);
+        return {
+          ok: false,
+          code: 'redirecting',
+          message: 'Redirecting to Google Sign-In…',
+        };
+      } catch (redirectErr: unknown) {
+        return {
+          ok: false,
+          code: (redirectErr as { code?: string })?.code ?? code,
+          message:
+            redirectErr instanceof Error
+              ? redirectErr.message
+              : 'Unable to complete Google Sign-In on this browser.',
+        };
+      }
+    }
+    return {
+      ok: false,
+      code,
+      message: err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.',
+    };
+  }
+}
+
+export async function signOutAccount(): Promise<void> {
+  if (!auth) return;
+  await signOut(auth);
+}
+
+export function getActiveTransportName(): 'Firebase Realtime Database' | 'Firebase Firestore (Real-Time Sync)' | 'Not Configured' {
+  if (!isFirebaseConfigured) return 'Not Configured';
+  return hasRealtimeDatabaseUrl && rtdb ? 'Firebase Realtime Database' : 'Firebase Firestore (Real-Time Sync)';
+}
+
+function sanitizeDisplayName(name: string): string {
+  const trimmed = name.trim().slice(0, 24);
+  return trimmed.length > 0 ? trimmed : 'Student';
+}
+
+function toParticipant(profile: PlayerProfileData, uid: string, ready = false): ParticipantProfile {
+  return {
+    uid,
+    displayName: sanitizeDisplayName(profile.displayName),
+    profileColor: /^#[0-9a-fA-F]{6}$/.test(profile.profileColor) ? profile.profileColor : '#2563EB',
+    penId: profile.selectedPenId,
+    customPenColors: profile.customPenColors ?? DEFAULT_CUSTOM_COLORS,
+    ready,
+    connected: true,
+    lastSeen: Date.now(),
+  };
+}
+
+function clampPenStateForRules(s: PenPhysicsState): PenPhysicsState {
+  const twoPi = Math.PI * 2;
+  const wrappedAngle = Number.isFinite(s.angle)
+    ? ((((s.angle + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI
+    : 0;
+  return {
+    x: Number(Math.max(-550, Math.min(1550, Number.isFinite(s.x) ? s.x : 640)).toFixed(2)),
+    y: Number(Math.max(-550, Math.min(1150, Number.isFinite(s.y) ? s.y : 372)).toFixed(2)),
+    angle: Number(wrappedAngle.toFixed(4)),
+  };
+}
+
+let inFlightShotPromise: Promise<void> | null = null;
+
+export async function loadCloudProfile(uid: string): Promise<PlayerProfileData | null> {
+  if (!db || !auth?.currentUser) return null;
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as PlayerProfileData;
+    return {
+      ...data,
+      unlockedPens: computeUnlockedPens(data),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveCloudProfile(profile: PlayerProfileData): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const uid = auth.currentUser.uid;
+  const path = `users/${uid}`;
+  const unlockedPens = computeUnlockedPens(profile).slice(0, 16);
+  const payload = {
+    uid,
+    displayName: sanitizeDisplayName(profile.displayName),
+    profileColor: /^#[0-9a-fA-F]{6}$/.test(profile.profileColor) ? profile.profileColor : '#2563EB',
+    selectedPenId: profile.selectedPenId,
+    unlockedPens,
+    customPenColors: profile.customPenColors ?? DEFAULT_CUSTOM_COLORS,
+    wins: Math.max(0, Math.floor(profile.wins)),
+    losses: Math.max(0, Math.floor(profile.losses)),
+    knockouts: Math.max(0, Math.floor(profile.knockouts)),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'users', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createPrivateRoom(
+  profile: PlayerProfileData,
+  format: MatchFormat
+): Promise<RoomState> {
+  const user = auth?.currentUser;
+  if (!user) throw new Error('Sign in before creating a room.');
+
+  const initialPens = getInitialPenStates();
+  const hostProfile = toParticipant(profile, user.uid, true);
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const roomCode = generateRoomCode();
+    const roomData: RoomState = {
+      roomCode,
+      hostId: user.uid,
+      guestId: '',
+      status: 'waiting',
+      format,
+      targetWins: getTargetWinsForFormat(format),
+      turn: 'p1',
+      turnSeq: 0,
+      phase: 'aiming',
+      roundNumber: 1,
+      scores: { p1: 0, p2: 0 },
+      hostProfile,
+      guestProfile: null,
+      penStates: initialPens,
+      lastShot: null,
+      lastReaction: null,
+      winner: null,
+      rematchVotes: { p1: false, p2: false },
+      stats: { totalShots: 0, collisions: 0, hardestFlick: 0 },
+    };
+
+    if (hasRealtimeDatabaseUrl && rtdb) {
+      await rtdbSet(rtdbRef(rtdb, `rooms/${roomCode}`), {
+        ...roomData,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      void onDisconnect(rtdbRef(rtdb, `rooms/${roomCode}/hostProfile/connected`)).set(false);
+      return roomData;
+    }
+
+    if (!db) throw new Error('Firestore is not configured.');
+    const roomDocRef = doc(db, 'rooms', roomCode);
+    const path = `rooms/${roomCode}`;
+    try {
+      const existing = await getDoc(roomDocRef);
+      if (existing.exists()) continue;
+
+      await setDoc(roomDocRef, {
+        ...roomData,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return roomData;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  throw new Error('Could not generate a unique room code. Please try again.');
+}
+
+export async function joinPrivateRoom(
+  rawCode: string,
+  profile: PlayerProfileData
+): Promise<{ room: RoomState; slot: PlayerSlot }> {
+  const user = auth?.currentUser;
+  if (!user) throw new Error('Sign in before joining a room.');
+
+  const roomCode = rawCode.trim().toUpperCase();
+  if (!isValidRoomCodeFormat(roomCode)) {
+    throw new Error('Enter a valid 6-character room code.');
+  }
+
+  const participant = toParticipant(profile, user.uid, false);
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    const roomRef = rtdbRef(rtdb, `rooms/${roomCode}`);
+    const snap = await new Promise<RoomState | null>((resolve, reject) => {
+      onValue(roomRef, (s) => resolve(s.exists() ? (s.val() as RoomState) : null), reject, {
+        onlyOnce: true,
+      });
+    });
+    if (!snap) throw new Error(`Room "${roomCode}" was not found.`);
+    if (snap.hostId === user.uid) {
+      await rtdbUpdate(roomRef, {
+        'hostProfile/connected': true,
+        'hostProfile/lastSeen': Date.now(),
+        updatedAt: Date.now(),
+      });
+      void onDisconnect(rtdbRef(rtdb, `rooms/${roomCode}/hostProfile/connected`)).set(false);
+      return { room: snap, slot: 'p1' };
+    }
+    if (snap.guestId === user.uid) {
+      await rtdbUpdate(roomRef, {
+        'guestProfile/connected': true,
+        'guestProfile/lastSeen': Date.now(),
+        updatedAt: Date.now(),
+      });
+      void onDisconnect(rtdbRef(rtdb, `rooms/${roomCode}/guestProfile/connected`)).set(false);
+      return { room: snap, slot: 'p2' };
+    }
+    if (snap.status !== 'waiting' || snap.guestId) {
+      throw new Error('This room is already full or in progress.');
+    }
+    await rtdbUpdate(roomRef, {
+      guestId: user.uid,
+      guestProfile: participant,
+      updatedAt: Date.now(),
+    });
+    void onDisconnect(rtdbRef(rtdb, `rooms/${roomCode}/guestProfile/connected`)).set(false);
+    return {
+      room: { ...snap, guestId: user.uid, guestProfile: participant },
+      slot: 'p2',
+    };
+  }
+
+  if (!db) throw new Error('Firestore is not configured.');
+  const roomRef = doc(db, 'rooms', roomCode);
+  const path = `rooms/${roomCode}`;
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomRef);
+      if (!snap.exists()) {
+        throw new Error(`Room "${roomCode}" was not found.`);
+      }
+      const data = snap.data() as RoomState;
+
+      // Reconnection check
+      if (data.hostId === user.uid) {
+        const updatedHost: ParticipantProfile = {
+          ...data.hostProfile,
+          connected: true,
+          lastSeen: Date.now(),
+        };
+        tx.update(roomRef, { hostProfile: updatedHost, updatedAt: serverTimestamp() });
+        return { room: { ...data, hostProfile: updatedHost }, slot: 'p1' as PlayerSlot };
+      }
+
+      if (data.guestId === user.uid && data.guestProfile) {
+        const updatedGuest: ParticipantProfile = {
+          ...data.guestProfile,
+          connected: true,
+          lastSeen: Date.now(),
+        };
+        tx.update(roomRef, { guestProfile: updatedGuest, updatedAt: serverTimestamp() });
+        return { room: { ...data, guestProfile: updatedGuest }, slot: 'p2' as PlayerSlot };
+      }
+
+      if (data.status !== 'waiting' || data.guestId !== '') {
+        throw new Error('This room is already full or in progress.');
+      }
+
+      tx.update(roomRef, {
+        guestId: user.uid,
+        guestProfile: participant,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        room: { ...data, guestId: user.uid, guestProfile: participant },
+        slot: 'p2' as PlayerSlot,
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('not found') || error.message.includes('already full'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeToRoom(
+  roomCode: string,
+  onData: (room: RoomState | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    const r = rtdbRef(rtdb, `rooms/${roomCode}`);
+    return onValue(
+      r,
+      (snap) => onData(snap.exists() ? (snap.val() as RoomState) : null),
+      (err) => onError?.(err)
+    );
+  }
+
+  if (!db) {
+    onData(null);
+    return () => {};
+  }
+  const path = `rooms/${roomCode}`;
+  return onSnapshot(
+    doc(db, 'rooms', roomCode),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as RoomState) : null);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    }
+  );
+}
+
+export async function updateParticipantReady(
+  room: RoomState,
+  slot: PlayerSlot,
+  ready: boolean
+): Promise<void> {
+  const current = slot === 'p1' ? room.hostProfile : room.guestProfile;
+  if (!current) return;
+  const updated: ParticipantProfile = { ...current, ready, connected: true, lastSeen: Date.now() };
+  const field = slot === 'p1' ? 'hostProfile' : 'guestProfile';
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      [field]: updated,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      [field]: updated,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function sendPresenceHeartbeat(
+  room: RoomState,
+  slot: PlayerSlot,
+  connected = true
+): Promise<void> {
+  const current = slot === 'p1' ? room.hostProfile : room.guestProfile;
+  if (!current) return;
+  const updated: ParticipantProfile = { ...current, connected, lastSeen: Date.now() };
+  const field = slot === 'p1' ? 'hostProfile' : 'guestProfile';
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      [field]: updated,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      [field]: updated,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Heartbeat failures are non-fatal on unload/disconnect
+  }
+}
+
+export async function startOnlineMatch(room: RoomState): Promise<void> {
+  const initialPens = getInitialPenStates();
+  const payload = {
+    status: 'playing',
+    phase: 'aiming',
+    turn: 'p1',
+    turnSeq: 0,
+    roundNumber: 1,
+    penStates: initialPens,
+    scores: { p1: 0, p2: 0 },
+    lastShot: null,
+    winner: null,
+    rematchVotes: { p1: false, p2: false },
+    stats: { totalShots: 0, collisions: 0, hardestFlick: 0 },
+  };
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      ...payload,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function submitOnlineShot(
+  room: RoomState,
+  slot: PlayerSlot,
+  impulse: FlickImpulse
+): Promise<void> {
+  const uid = auth?.currentUser?.uid ?? '';
+  const check = validateOnlineTurnMove(room, uid, impulse);
+  if (!check.valid) {
+    throw new Error(check.reason ?? 'Invalid move');
+  }
+
+  const nextSeq = room.turnSeq + 1;
+  const shot = { ...impulse, seq: nextSeq, by: slot };
+  const nextStats: MatchStats = {
+    ...room.stats,
+    totalShots: room.stats.totalShots + 1,
+    hardestFlick: Math.max(room.stats.hardestFlick, Math.round(impulse.power * 100)),
+  };
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      lastShot: shot,
+      turnSeq: nextSeq,
+      phase: 'resolving',
+      stats: nextStats,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  const writePromise = (async () => {
+    try {
+      await updateDoc(doc(db, 'rooms', room.roomCode), {
+        lastShot: shot,
+        turnSeq: nextSeq,
+        phase: 'resolving',
+        stats: nextStats,
+        updatedAt: serverTimestamp(),
+      });
+      // Record immutable move audit entry in subcollection with unique ID (safe across rematches)
+      await setDoc(doc(db, 'rooms', room.roomCode, 'moves', `m_${nextSeq}_${Date.now()}`), {
+        roomId: room.roomCode,
+        playerId: uid,
+        slot,
+        turnSeq: nextSeq,
+        vx: impulse.vx,
+        vy: impulse.vy,
+        spin: impulse.spin,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  })();
+
+  inFlightShotPromise = writePromise;
+  try {
+    await writePromise;
+  } finally {
+    if (inFlightShotPromise === writePromise) {
+      inFlightShotPromise = null;
+    }
+  }
+}
+
+export async function commitOnlineTurnResult(
+  room: RoomState,
+  update: {
+    penStates: { p1: PenPhysicsState; p2: PenPhysicsState };
+    turn: PlayerSlot;
+    phase: RoomState['phase'];
+    scores: { p1: number; p2: number };
+    roundNumber: number;
+    status: RoomState['status'];
+    winner: PlayerSlot | null;
+    stats: MatchStats;
+  }
+): Promise<void> {
+  if (inFlightShotPromise) {
+    await inFlightShotPromise.catch(() => {});
+  }
+
+  const sanitizedUpdate = {
+    ...update,
+    penStates: {
+      p1: clampPenStateForRules(update.penStates.p1),
+      p2: clampPenStateForRules(update.penStates.p2),
+    },
+  };
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      ...sanitizedUpdate,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      ...sanitizedUpdate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function advanceOnlineNextRound(room: RoomState): Promise<void> {
+  const initialPens = getInitialPenStates();
+  const payload = {
+    penStates: initialPens,
+    turn: room.turn,
+    phase: 'aiming',
+    roundNumber: room.roundNumber + 1,
+    lastShot: null,
+  };
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      ...payload,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function sendOnlineReaction(
+  room: RoomState,
+  slot: PlayerSlot,
+  emoji: string
+): Promise<void> {
+  const nextSeq = (room.lastReaction?.seq ?? 0) + 1;
+  const lastReaction = { by: slot, emoji: emoji.slice(0, 8), seq: nextSeq };
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      lastReaction,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      lastReaction,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function voteOnlineRematch(room: RoomState, slot: PlayerSlot): Promise<void> {
+  const nextVotes = {
+    ...room.rematchVotes,
+    [slot]: true,
+  };
+  const bothReady = nextVotes.p1 && nextVotes.p2;
+
+  if (bothReady) {
+    const initialPens = getInitialPenStates();
+    const resetPayload = {
+      status: 'playing',
+      phase: 'aiming',
+      turn: room.winner === 'p1' ? 'p2' : 'p1',
+      turnSeq: 0,
+      roundNumber: 1,
+      scores: { p1: 0, p2: 0 },
+      penStates: initialPens,
+      lastShot: null,
+      winner: null,
+      rematchVotes: { p1: false, p2: false },
+      stats: { totalShots: 0, collisions: 0, hardestFlick: 0 },
+    };
+
+    if (hasRealtimeDatabaseUrl && rtdb) {
+      await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+        ...resetPayload,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
+    if (!db) return;
+    const path = `rooms/${room.roomCode}`;
+    try {
+      await updateDoc(doc(db, 'rooms', room.roomCode), {
+        ...resetPayload,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    await rtdbUpdate(rtdbRef(rtdb, `rooms/${room.roomCode}`), {
+      rematchVotes: nextVotes,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (!db) return;
+  const path = `rooms/${room.roomCode}`;
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      rematchVotes: nextVotes,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function leaveOnlineRoom(room: RoomState, slot: PlayerSlot): Promise<void> {
+  if (hasRealtimeDatabaseUrl && rtdb) {
+    const r = rtdbRef(rtdb, `rooms/${room.roomCode}`);
+    if (room.status === 'waiting') {
+      if (slot === 'p1') {
+        await rtdbRemove(r);
+      } else {
+        await rtdbUpdate(r, { guestId: '', guestProfile: null, updatedAt: Date.now() });
+      }
+    } else if (room.status === 'playing') {
+      await rtdbUpdate(r, {
+        status: 'finished',
+        phase: 'match_over',
+        winner: slot === 'p1' ? 'p2' : 'p1',
+        updatedAt: Date.now(),
+      });
+    }
+    return;
+  }
+
+  if (!db) return;
+  const roomRef = doc(db, 'rooms', room.roomCode);
+  const path = `rooms/${room.roomCode}`;
+  try {
+    if (room.status === 'waiting') {
+      if (slot === 'p1') {
+        await deleteDoc(roomRef);
+      } else {
+        await updateDoc(roomRef, {
+          guestId: '',
+          guestProfile: null,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (room.status === 'playing') {
+      await updateDoc(roomRef, {
+        status: 'finished',
+        phase: 'match_over',
+        winner: slot === 'p1' ? 'p2' : 'p1',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
