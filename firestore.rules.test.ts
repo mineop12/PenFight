@@ -56,7 +56,6 @@ test('Competitive Rank Anti-Cheat: Server-side XP formula, atomic claims, and ma
   assert.ok(rulesText.includes('room.hostId != room.guestId'));
   assert.ok(rulesText.includes('match /matchmakingQueue/{userId}'));
   assert.ok(rulesText.includes('incoming().rankXp == get(/databases/$(database)/documents/leaderboard/$(request.auth.uid)).data.rankXp'));
-  assert.ok(rulesText.includes("data.format == 'bo6'"));
-  assert.ok(rulesText.includes('data.targetWins == 4'));
+  assert.ok(rulesText.includes("(data.format == 'bo6' && data.targetWins == 4)"));
   assert.ok(rulesText.includes('data.knockouts <= 4'));
 });

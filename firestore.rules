@@ -232,7 +232,7 @@ service cloud.firestore {
         && data.rankTier == rankTierForXp(data.rankXp)
         && data.rankDivision is int && data.rankDivision in [1, 2, 3]
         && data.rankDivision == rankDivForXp(data.rankXp)
-        && data.format == 'bo6'
+        && data.format in ['classic', 'bo3', 'bo5', 'bo6']
         && data.status in ['searching', 'matched']
         && data.matchedRoomCode is string && data.matchedRoomCode.size() <= 6
         && data.matchedBy is string && data.matchedBy.size() <= 128
@@ -321,8 +321,12 @@ service cloud.firestore {
         && data.isRanked is bool
         && data.matchNumber is int && data.matchNumber >= 1 && data.matchNumber <= 1000
         && data.status in ['waiting', 'playing', 'finished']
-        && data.format == 'bo6'
-        && data.targetWins == 4
+        && (
+          (data.format == 'bo6' && data.targetWins == 4)
+          || (data.format == 'bo5' && data.targetWins == 3)
+          || (data.format == 'bo3' && data.targetWins == 2)
+          || (data.format == 'classic' && data.targetWins == 1)
+        )
         && data.turn in ['p1', 'p2']
         && data.turnSeq is number && data.turnSeq >= 0 && data.turnSeq <= 10000
         && data.phase in ['aiming', 'resolving', 'round_over', 'match_over']

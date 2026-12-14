@@ -48,6 +48,7 @@ import type {
   MatchFormat,
   MatchStats,
   ParticipantProfile,
+  PenId,
   PenPhysicsState,
   PlayerProfileData,
   PlayerSlot,
@@ -169,14 +170,33 @@ function sanitizeDisplayName(name: string): string {
   return trimmed.length > 0 ? trimmed : 'Student';
 }
 
+function sanitizeHexColor(color: unknown, fallback: string): string {
+  return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback;
+}
+
+function sanitizePenId(penId: unknown): PenId {
+  return typeof penId === 'string' && /^[a-z0-9_-]{1,32}$/.test(penId)
+    ? (penId as PenId)
+    : 'classic_blue';
+}
+
+function sanitizeCustomColors(cc: PlayerProfileData['customPenColors'] | undefined) {
+  return {
+    barrel: sanitizeHexColor(cc?.barrel, DEFAULT_CUSTOM_COLORS.barrel),
+    cap: sanitizeHexColor(cc?.cap, DEFAULT_CUSTOM_COLORS.cap),
+    trim: sanitizeHexColor(cc?.trim, DEFAULT_CUSTOM_COLORS.trim),
+  };
+}
+
 function toParticipant(profile: PlayerProfileData, uid: string, ready = false): ParticipantProfile {
+  const safeRankXp = Number.isFinite(profile.rankXp) ? Math.floor(profile.rankXp) : 0;
   return {
     uid,
     displayName: sanitizeDisplayName(profile.displayName),
-    profileColor: /^#[0-9a-fA-F]{6}$/.test(profile.profileColor) ? profile.profileColor : '#2563EB',
-    penId: profile.selectedPenId,
-    customPenColors: profile.customPenColors ?? DEFAULT_CUSTOM_COLORS,
-    rankXp: Math.max(0, Math.min(1_000_000, Math.floor(profile.rankXp ?? 0))),
+    profileColor: sanitizeHexColor(profile.profileColor, '#2563EB'),
+    penId: sanitizePenId(profile.selectedPenId),
+    customPenColors: sanitizeCustomColors(profile.customPenColors),
+    rankXp: Math.max(0, Math.min(1_000_000, safeRankXp)),
     ready,
     connected: true,
     lastSeen: Date.now(),
@@ -221,13 +241,13 @@ export async function saveCloudProfile(profile: PlayerProfileData): Promise<void
   const payload = {
     uid,
     displayName: sanitizeDisplayName(profile.displayName),
-    profileColor: /^#[0-9a-fA-F]{6}$/.test(profile.profileColor) ? profile.profileColor : '#2563EB',
-    selectedPenId: profile.selectedPenId,
+    profileColor: sanitizeHexColor(profile.profileColor, '#2563EB'),
+    selectedPenId: sanitizePenId(profile.selectedPenId),
     unlockedPens,
-    customPenColors: profile.customPenColors ?? DEFAULT_CUSTOM_COLORS,
-    wins: Math.max(0, Math.floor(profile.wins)),
-    losses: Math.max(0, Math.floor(profile.losses)),
-    knockouts: Math.max(0, Math.floor(profile.knockouts)),
+    customPenColors: sanitizeCustomColors(profile.customPenColors),
+    wins: Math.max(0, Math.floor(Number.isFinite(profile.wins) ? profile.wins : 0)),
+    losses: Math.max(0, Math.floor(Number.isFinite(profile.losses) ? profile.losses : 0)),
+    knockouts: Math.max(0, Math.floor(Number.isFinite(profile.knockouts) ? profile.knockouts : 0)),
     updatedAt: serverTimestamp(),
   };
   try {
@@ -290,7 +310,11 @@ export async function createPrivateRoom(
     try {
       const existing = await getDoc(roomDocRef);
       if (existing.exists()) continue;
-
+    } catch {
+      // If a randomly generated code collides with an active room we can't read, pick another code
+      continue;
+    }
+    try {
       await setDoc(roomDocRef, {
         ...roomData,
         createdAt: serverTimestamp(),
