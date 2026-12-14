@@ -42,7 +42,7 @@ import {
   isValidRoomCodeFormat,
   validateOnlineTurnMove,
 } from '../game/rules';
-import { computeUnlockedPens, DEFAULT_CUSTOM_COLORS } from '../game/pens';
+import { computeUnlockedPens, DEFAULT_CUSTOM_COLORS, PEN_CATALOG } from '../game/pens';
 import type {
   FlickImpulse,
   MatchFormat,
@@ -174,8 +174,10 @@ function sanitizeHexColor(color: unknown, fallback: string): string {
   return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback;
 }
 
+const VALID_PEN_IDS = new Set<string>(PEN_CATALOG.map((p) => p.id));
+
 function sanitizePenId(penId: unknown): PenId {
-  return typeof penId === 'string' && /^[a-z0-9_-]{1,32}$/.test(penId)
+  return typeof penId === 'string' && VALID_PEN_IDS.has(penId)
     ? (penId as PenId)
     : 'classic_blue';
 }
@@ -265,8 +267,14 @@ export async function createPrivateRoom(
   const user = auth?.currentUser;
   if (!user) throw new Error('Sign in before creating a room.');
 
-  const initialPens = getInitialPenStates();
+  const rawInitialPens = getInitialPenStates();
+  const initialPens = {
+    p1: clampPenStateForRules(rawInitialPens.p1),
+    p2: clampPenStateForRules(rawInitialPens.p2),
+  };
   const hostProfile = toParticipant(profile, user.uid, true);
+  const safeFormat: MatchFormat = format === 'bo6' ? 'bo6' : 'bo6';
+  const targetWins = getTargetWinsForFormat(safeFormat);
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const roomCode = generateRoomCode();
@@ -274,11 +282,11 @@ export async function createPrivateRoom(
       roomCode,
       hostId: user.uid,
       guestId: '',
-      isRanked,
+      isRanked: Boolean(isRanked),
       matchNumber: 1,
       status: 'waiting',
-      format,
-      targetWins: getTargetWinsForFormat(format),
+      format: safeFormat,
+      targetWins,
       turn: 'p1',
       turnSeq: 0,
       phase: 'aiming',
@@ -322,6 +330,21 @@ export async function createPrivateRoom(
       });
       return roomData;
     } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === 'permission-denied') {
+        // Refresh the Auth ID token once in case email_verified / session token was stale
+        try {
+          await user.getIdToken(true);
+          await setDoc(roomDocRef, {
+            ...roomData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return roomData;
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.CREATE, path);
+        }
+      }
       handleFirestoreError(error, OperationType.CREATE, path);
     }
   }

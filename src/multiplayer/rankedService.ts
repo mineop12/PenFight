@@ -35,7 +35,10 @@ import type {
   PlayerSlot,
   RoomState,
 } from '../game/types';
+import { PEN_CATALOG } from '../game/pens';
 import { createPrivateRoom, joinPrivateRoom, leaveOnlineRoom } from './roomService';
+
+const VALID_PEN_IDS = new Set<string>(PEN_CATALOG.map((p) => p.id));
 
 function sanitizeDisplayName(name: string): string {
   const trimmed = name.trim().slice(0, 24);
@@ -44,6 +47,12 @@ function sanitizeDisplayName(name: string): string {
 
 function sanitizeColor(color: string): string {
   return /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#2563EB';
+}
+
+function sanitizePenId(penId: unknown): LeaderboardEntry['selectedPenId'] {
+  return typeof penId === 'string' && VALID_PEN_IDS.has(penId)
+    ? (penId as LeaderboardEntry['selectedPenId'])
+    : 'classic_blue';
 }
 
 /**
@@ -62,6 +71,7 @@ export async function ensureLeaderboardEntry(
     const snap = await getDoc(ref);
     const displayName = sanitizeDisplayName(profile.displayName);
     const profileColor = sanitizeColor(profile.profileColor);
+    const selectedPenId = sanitizePenId(profile.selectedPenId);
 
     if (snap.exists()) {
       const existing = snap.data() as LeaderboardEntry;
@@ -69,19 +79,19 @@ export async function ensureLeaderboardEntry(
       if (
         existing.displayName !== displayName ||
         existing.profileColor !== profileColor ||
-        existing.selectedPenId !== profile.selectedPenId
+        existing.selectedPenId !== selectedPenId
       ) {
         await updateDoc(ref, {
           displayName,
           profileColor,
-          selectedPenId: profile.selectedPenId,
+          selectedPenId,
           updatedAt: serverTimestamp(),
         });
         return {
           ...existing,
           displayName,
           profileColor,
-          selectedPenId: profile.selectedPenId,
+          selectedPenId,
         };
       }
       return existing;
@@ -91,7 +101,7 @@ export async function ensureLeaderboardEntry(
       uid,
       displayName,
       profileColor,
-      selectedPenId: profile.selectedPenId,
+      selectedPenId,
       rankXp: 0,
       rankTier: 'bronze',
       rankDivision: 1,
@@ -125,17 +135,18 @@ export async function syncLeaderboardCosmetics(profile: PlayerProfileData): Prom
     const existing = snap.data() as LeaderboardEntry;
     const displayName = sanitizeDisplayName(profile.displayName);
     const profileColor = sanitizeColor(profile.profileColor);
+    const selectedPenId = sanitizePenId(profile.selectedPenId);
     if (
       existing.displayName === displayName &&
       existing.profileColor === profileColor &&
-      existing.selectedPenId === profile.selectedPenId
+      existing.selectedPenId === selectedPenId
     ) {
       return;
     }
     await updateDoc(ref, {
       displayName,
       profileColor,
-      selectedPenId: profile.selectedPenId,
+      selectedPenId,
       updatedAt: serverTimestamp(),
     });
   } catch {
@@ -443,7 +454,7 @@ export async function startRankedMatchmaking(options: {
     uid,
     displayName: sanitizeDisplayName(options.profile.displayName),
     profileColor: sanitizeColor(options.profile.profileColor),
-    penId: options.profile.selectedPenId,
+    penId: sanitizePenId(options.profile.selectedPenId),
     rankXp: myRankXp,
     rankTier: myProgress.tier.id,
     rankDivision: myProgress.division,

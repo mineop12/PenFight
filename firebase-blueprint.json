@@ -8,7 +8,7 @@
         "uid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "displayName": {
           "type": "string",
@@ -23,7 +23,7 @@
         "selectedPenId": {
           "type": "string",
           "maxLength": 32,
-          "pattern": "^[a-z0-9_\\-]+$"
+          "pattern": "^[a-z0-9_-]+$"
         },
         "unlockedPens": {
           "type": "array",
@@ -57,12 +57,12 @@
         "ownerUid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "friendUid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "addedAt": {
           "type": "string",
@@ -79,7 +79,7 @@
         "uid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "displayName": {
           "type": "string",
@@ -94,7 +94,7 @@
         "selectedPenId": {
           "type": "string",
           "maxLength": 32,
-          "pattern": "^[a-z0-9_\\-]+$"
+          "pattern": "^[a-z0-9_-]+$"
         },
         "rankXp": {
           "type": "number"
@@ -151,12 +151,12 @@
         "claimId": {
           "type": "string",
           "maxLength": 180,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "uid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "roomCode": {
           "type": "string",
@@ -209,7 +209,7 @@
         "uid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "displayName": {
           "type": "string",
@@ -224,7 +224,7 @@
         "penId": {
           "type": "string",
           "maxLength": 32,
-          "pattern": "^[a-z0-9_\\-]+$"
+          "pattern": "^[a-z0-9_-]+$"
         },
         "rankXp": {
           "type": "number"
@@ -295,7 +295,7 @@
         "hostId": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "guestId": {
           "type": "string",
@@ -403,7 +403,7 @@
         "playerId": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "slot": {
           "type": "string",
