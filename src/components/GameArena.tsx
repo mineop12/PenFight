@@ -203,7 +203,7 @@ export function GameArena({
         : 'Your Turn · Drag Pen to Flick'
       : `${activePlayerName}'s Turn`;
 
-  const formatShort = format === 'classic' ? 'Classic' : format === 'bo3' ? 'Best of 3' : 'Best of 5';
+  const formatShort = format === 'bo6' ? 'Best of 6' : 'Best of 6';
 
   return (
     <div className="relative w-full h-dvh overflow-hidden bg-[#281a10] select-none touch-none">

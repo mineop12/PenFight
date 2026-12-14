@@ -86,11 +86,47 @@ export async function signInWithGoogleAccount(): Promise<AuthModeResult> {
     return { ok: true, user: cred.user, method: 'google' };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code ?? 'auth-error';
-    // Mobile browsers / in-app webviews often block popups — gracefully fall back to redirect
+
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return {
+        ok: false,
+        code,
+        message: `This domain (${host}) is not authorized for Google Sign-In. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`,
+      };
+    }
+
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        ok: false,
+        code,
+        message: 'Google Sign-In popup was closed before finishing. Please try again.',
+      };
+    }
+
+    // Mobile browsers / in-app webviews outside iframes may block popups
     if (
       code === 'auth/popup-blocked' ||
       code === 'auth/operation-not-supported-in-this-environment'
     ) {
+      const inIframe =
+        typeof window !== 'undefined' &&
+        (() => {
+          try {
+            return window.self !== window.top;
+          } catch {
+            return true;
+          }
+        })();
+
+      if (inIframe) {
+        return {
+          ok: false,
+          code,
+          message: 'Please allow popups for this page (or open the app in a new tab) to sign in with Google.',
+        };
+      }
+
       try {
         await signInWithRedirect(auth, provider);
         return {
@@ -109,6 +145,7 @@ export async function signInWithGoogleAccount(): Promise<AuthModeResult> {
         };
       }
     }
+
     return {
       ok: false,
       code,

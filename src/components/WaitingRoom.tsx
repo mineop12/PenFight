@@ -91,12 +91,7 @@ export function WaitingRoom({
     ? getPenById(room.guestProfile.penId, room.guestProfile.customPenColors)
     : null;
 
-  const formatLabel =
-    room.format === 'classic'
-      ? 'Classic · First to 1'
-      : room.format === 'bo3'
-      ? 'Knockout · Best of 3'
-      : 'Knockout · Best of 5';
+  const formatLabel = room.format === 'bo6' ? 'Best of 6 · First to 4' : 'Best of 6 · First to 4';
 
   return (
     <main className="relative min-h-dvh w-full bg-[#24180f] flex items-center justify-center p-3 sm:p-6 overflow-x-hidden">

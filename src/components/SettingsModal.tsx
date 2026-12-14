@@ -1,4 +1,5 @@
-import { Volume2, VolumeX, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Volume2, VolumeX, X } from 'lucide-react';
 import {
   CAMERA_ANGLE_OPTIONS,
   GRAPHICS_QUALITY_OPTIONS,
@@ -22,6 +23,28 @@ export function SettingsModal({
   onUpdateSettings,
   onClose,
 }: Props) {
+  const [nameDraft, setNameDraft] = useState(profile.displayName);
+  const [nameSaved, setNameSaved] = useState(false);
+
+  useEffect(() => {
+    setNameDraft(profile.displayName);
+  }, [profile.displayName]);
+
+  const trimmedDraft = nameDraft.trim().slice(0, 24);
+  const isDirty = trimmedDraft.length >= 1 && trimmedDraft !== profile.displayName;
+
+  const commitName = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!trimmedDraft) {
+      setNameDraft(profile.displayName);
+      return;
+    }
+    if (trimmedDraft !== profile.displayName) {
+      onUpdateProfile({ displayName: trimmedDraft });
+      setNameSaved(true);
+      window.setTimeout(() => setNameSaved(false), 2000);
+    }
+  };
   return (
     <div
       className="fixed inset-0 z-50 bg-[#140d07]/82 flex items-center justify-center p-4 overflow-y-auto"
@@ -51,20 +74,41 @@ export function SettingsModal({
           {/* Student Profile */}
           <section className="space-y-3">
             <h3 className="font-bold text-sm text-[#1f1a16]">Student Identity</h3>
-            <div>
-              <label htmlFor="display-name-input" className="block text-xs font-semibold text-[#5a4d41] mb-1">
-                Display Name
-              </label>
-              <input
-                id="display-name-input"
-                type="text"
-                maxLength={24}
-                value={profile.displayName}
-                onChange={(e) => onUpdateProfile({ displayName: e.target.value.slice(0, 24) })}
-                placeholder="Enter your name"
-                className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#cbbda3] text-sm font-semibold text-[#1f1a16] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
-              />
-            </div>
+            <form onSubmit={commitName}>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="display-name-input" className="block text-xs font-semibold text-[#5a4d41]">
+                  Custom Username
+                </label>
+                <span className="text-[11px] text-[#7c6d5c] tabular-nums">
+                  {nameDraft.length}/24
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  id="display-name-input"
+                  type="text"
+                  maxLength={24}
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value.slice(0, 24))}
+                  onBlur={() => {
+                    if (isDirty) commitName();
+                  }}
+                  placeholder="Enter a custom username"
+                  className="flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-white border border-[#cbbda3] text-sm font-semibold text-[#1f1a16] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
+                />
+                <button
+                  type="submit"
+                  disabled={!isDirty}
+                  className="px-4 py-2 rounded-lg bg-[#1d4ed8] hover:bg-[#1e40af] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{nameSaved ? 'Saved' : 'Save'}</span>
+                </button>
+              </div>
+              <p className="text-[11px] text-[#6b5c4d] mt-1">
+                Shown in online matches, waiting rooms, and leaderboards instead of your Google name.
+              </p>
+            </form>
 
             <div>
               <span className="block text-xs font-semibold text-[#5a4d41] mb-2">Profile Ink Color</span>

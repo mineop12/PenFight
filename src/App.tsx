@@ -92,7 +92,7 @@ interface LocalMatchState {
 export default function App() {
   const [profile, setProfile] = useState<PlayerProfileData>(() => loadLocalProfile());
   const [settings, setSettings] = useState<SettingsState>(() => loadLocalSettings());
-  const [selectedFormat, setSelectedFormat] = useState<MatchFormat>('bo3');
+  const selectedFormat: MatchFormat = 'bo6';
   const [shellState, setShellState] = useState<GameShellState>('title');
 
   // Modals
@@ -176,8 +176,13 @@ export default function App() {
               setProfile(merged);
               saveLocalProfile(merged);
             } else {
-              const fallbackName =
-                user.displayName?.trim().slice(0, 24) || profileRef.current.displayName;
+              const existingLocalName = profileRef.current.displayName.trim().slice(0, 24);
+              const hasCustomLocalName = Boolean(
+                existingLocalName && existingLocalName !== 'Desk Champ'
+              );
+              const fallbackName = hasCustomLocalName
+                ? existingLocalName
+                : user.displayName?.trim().slice(0, 24) || 'Desk Champ';
               const next: PlayerProfileData = {
                 ...profileRef.current,
                 uid: user.uid,
@@ -248,8 +253,10 @@ export default function App() {
     (updater: (prev: PlayerProfileData) => PlayerProfileData) => {
       setProfile((prev) => {
         const nextRaw = updater(prev);
+        const cleanedName = nextRaw.displayName.trim().slice(0, 24) || prev.displayName || 'Desk Champ';
         const next: PlayerProfileData = {
           ...nextRaw,
+          displayName: cleanedName,
           unlockedPens: computeUnlockedPens(nextRaw),
         };
         saveLocalProfile(next);
@@ -262,6 +269,16 @@ export default function App() {
       });
     },
     [authUser]
+  );
+
+  const handleSaveUsername = useCallback(
+    (rawName: string) => {
+      const cleaned = rawName.trim().slice(0, 24);
+      if (!cleaned) return;
+      persistProfile((prev) => ({ ...prev, displayName: cleaned }));
+      setLeaderboardEntry((cur) => (cur ? { ...cur, displayName: cleaned } : cur));
+    },
+    [persistProfile]
   );
 
   const showFloatingEmoji = useCallback((slot: PlayerSlot, emoji: string) => {
@@ -328,7 +345,7 @@ export default function App() {
     }
 
     if (autostart === '1') {
-      startOfflineMatch('practice', 'bo3');
+      startOfflineMatch('practice', 'bo6');
     }
   }, [startOfflineMatch]);
 
@@ -1000,8 +1017,7 @@ export default function App() {
         <MainMenu
           profile={profile}
           globalRankPosition={globalRankPosition}
-          selectedFormat={selectedFormat}
-          onSelectFormat={setSelectedFormat}
+          onChangeDisplayName={handleSaveUsername}
           onPlayOnline={() => {
             setLobbyError(null);
             setShellState('lobby');
@@ -1020,10 +1036,9 @@ export default function App() {
           authLoading={authLoading}
           profile={profile}
           globalRankPosition={globalRankPosition}
-          selectedFormat={selectedFormat}
           initialRoomCode={inviteCodeFromUrl}
           matchmakingStatus={matchmakingStatus}
-          onSelectFormat={setSelectedFormat}
+          onChangeDisplayName={handleSaveUsername}
           onSignInGoogle={handleSignInGoogle}
           onSignOut={async () => {
             await handleCancelRankedMatchmaking();
@@ -1198,7 +1213,15 @@ export default function App() {
         <SettingsModal
           profile={profile}
           settings={settings}
-          onUpdateProfile={(patch) => persistProfile((prev) => ({ ...prev, ...patch }))}
+          onUpdateProfile={(patch) => {
+            persistProfile((prev) => ({ ...prev, ...patch }));
+            if (patch.displayName) {
+              const cleaned = patch.displayName.trim().slice(0, 24);
+              if (cleaned) {
+                setLeaderboardEntry((cur) => (cur ? { ...cur, displayName: cleaned } : cur));
+              }
+            }
+          }}
           onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
           onClose={() => setShowSettings(false)}
         />

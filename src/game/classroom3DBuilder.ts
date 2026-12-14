@@ -418,7 +418,7 @@ function createChalkboardTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.fillText('F = m * a   |   Pen Fight Club', 76, 224);
   ctx.fillText('1. Drag back   2. Spin whip   3. Knock off!', 76, 294);
   ctx.fillStyle = 'rgba(253, 224, 71, 0.55)';
-  ctx.fillText('★ Best of 3 Championship Desk ★', 76, 376);
+  ctx.fillText('★ Best of 6 Championship Desk ★', 76, 376);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

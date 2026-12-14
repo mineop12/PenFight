@@ -2,16 +2,16 @@ import { Globe, MonitorSmartphone, Bot, Palette, Settings, Trophy } from 'lucide
 import { PenFightLogo } from './PenFightLogo';
 import { PenPreviewSvg } from './PenPreviewSvg';
 import { RankProgressCard } from './RankBadge';
+import { UsernameInlineEditor } from './UsernameInlineEditor';
 import { getPenById } from '../game/pens';
-import type { MatchFormat, PlayerProfileData } from '../game/types';
+import type { PlayerProfileData } from '../game/types';
 
 const TITLE_BG_URL = '/src/assets/images/title_notebook_bg_1797235387915.jpg';
 
 interface Props {
   profile: PlayerProfileData;
   globalRankPosition: number | null;
-  selectedFormat: MatchFormat;
-  onSelectFormat: (format: MatchFormat) => void;
+  onChangeDisplayName: (name: string) => void;
   onPlayOnline: () => void;
   onPlayLocal: () => void;
   onPlayPractice: () => void;
@@ -20,17 +20,10 @@ interface Props {
   onOpenSettings: () => void;
 }
 
-const FORMAT_OPTIONS: Array<{ id: MatchFormat; label: string; detail: string }> = [
-  { id: 'classic', label: 'Classic', detail: 'First to 1' },
-  { id: 'bo3', label: 'Best of 3', detail: 'First to 2' },
-  { id: 'bo5', label: 'Best of 5', detail: 'First to 3' },
-];
-
 export function MainMenu({
   profile,
   globalRankPosition,
-  selectedFormat,
-  onSelectFormat,
+  onChangeDisplayName,
   onPlayOnline,
   onPlayLocal,
   onPlayPractice,
@@ -65,16 +58,17 @@ export function MainMenu({
 
             {/* Student Identity + Equipped Pen */}
             <div className="mt-4 pt-3 border-t border-[#e5dccb] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
                   <span
                     className="w-3 h-3 rounded-full shrink-0 border border-black/20"
                     style={{ backgroundColor: profile.profileColor }}
                     aria-hidden="true"
                   />
-                  <span className="font-semibold text-sm text-[#1f1a16] truncate">
-                    {profile.displayName}
-                  </span>
+                  <UsernameInlineEditor
+                    displayName={profile.displayName}
+                    onSave={onChangeDisplayName}
+                  />
                 </div>
                 <div className="text-xs text-[#6b5c4d] mt-0.5 tabular-nums">
                   {profile.wins} wins · {profile.knockouts} KOs · {profile.unlockedPens.length}/8 pens
@@ -110,39 +104,19 @@ export function MainMenu({
               </span>
             </div>
 
-            {/* Match Format Segmented Control */}
-            <div className="mb-5">
-              <span className="block text-xs font-semibold text-[#5a4d41] mb-2">
-                Match Format (Classic &amp; Knockout)
-              </span>
-              <div
-                className="grid grid-cols-3 gap-1.5 p-1 bg-[#ede5d4] rounded-lg border border-[#dbd0ba]"
-                role="radiogroup"
-                aria-label="Match format"
-              >
-                {FORMAT_OPTIONS.map((opt) => {
-                  const active = selectedFormat === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => onSelectFormat(opt.id)}
-                      className={`py-2 px-2 rounded-md text-center transition-all whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'bg-[#fbf8f1] text-[#1e3a8a] shadow-sm font-bold border border-[#cbd5e1]'
-                          : 'text-[#5a4d41] hover:text-[#1f1a16] font-medium'
-                      }`}
-                    >
-                      <span className="block text-sm leading-tight">{opt.label}</span>
-                      <span className="block text-[11px] opacity-75 leading-tight mt-0.5">
-                        {opt.detail}
-                      </span>
-                    </button>
-                  );
-                })}
+            {/* Match Format (Best of 6 Only) */}
+            <div className="mb-5 flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#ede5d4] rounded-lg border border-[#dbd0ba]">
+              <div>
+                <span className="block text-[11px] font-semibold uppercase tracking-wide text-[#6b5c4d]">
+                  Match Format
+                </span>
+                <span className="block text-sm font-bold text-[#1e3a8a]">
+                  Best of 6
+                </span>
               </div>
+              <span className="text-xs font-semibold text-[#5a4d41] bg-[#fbf8f1] px-2.5 py-1 rounded-md border border-[#d6cab2] whitespace-nowrap">
+                First to 4 Knockouts
+              </span>
             </div>
 
             {/* Primary Play Actions */}

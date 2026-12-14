@@ -186,8 +186,8 @@ service cloud.firestore {
         && data.claimId == data.roomCode + '_m' + string(data.matchNumber) + '_' + request.auth.uid
         && data.slot in ['p1', 'p2']
         && data.won is bool
-        && data.knockouts is int && data.knockouts >= 0 && data.knockouts <= 3
-        && (data.won || data.knockouts <= 2)
+        && data.knockouts is int && data.knockouts >= 0 && data.knockouts <= 4
+        && (data.won || data.knockouts <= 3)
         && data.xpBefore is int && data.xpBefore >= 0 && data.xpBefore <= 1000000
         && data.xpAfter is int && data.xpAfter >= 0 && data.xpAfter <= 1000000
         && data.xpAfter == expectedNextRankXp(data.xpBefore, data.won, data.knockouts)
@@ -232,7 +232,7 @@ service cloud.firestore {
         && data.rankTier == rankTierForXp(data.rankXp)
         && data.rankDivision is int && data.rankDivision in [1, 2, 3]
         && data.rankDivision == rankDivForXp(data.rankXp)
-        && data.format in ['classic', 'bo3', 'bo5']
+        && data.format == 'bo6'
         && data.status in ['searching', 'matched']
         && data.matchedRoomCode is string && data.matchedRoomCode.size() <= 6
         && data.matchedBy is string && data.matchedBy.size() <= 128
@@ -321,16 +321,16 @@ service cloud.firestore {
         && data.isRanked is bool
         && data.matchNumber is int && data.matchNumber >= 1 && data.matchNumber <= 1000
         && data.status in ['waiting', 'playing', 'finished']
-        && data.format in ['classic', 'bo3', 'bo5']
-        && data.targetWins in [1, 2, 3]
+        && data.format == 'bo6'
+        && data.targetWins == 4
         && data.turn in ['p1', 'p2']
         && data.turnSeq is number && data.turnSeq >= 0 && data.turnSeq <= 10000
         && data.phase in ['aiming', 'resolving', 'round_over', 'match_over']
         && data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 20
         && data.scores is map
         && data.scores.keys().hasAll(['p1', 'p2']) && data.scores.keys().hasOnly(['p1', 'p2'])
-        && data.scores.p1 is int && data.scores.p1 >= 0 && data.scores.p1 <= 3
-        && data.scores.p2 is int && data.scores.p2 >= 0 && data.scores.p2 <= 3
+        && data.scores.p1 is int && data.scores.p1 >= 0 && data.scores.p1 <= 4
+        && data.scores.p2 is int && data.scores.p2 >= 0 && data.scores.p2 <= 4
         && isValidParticipant(data.hostProfile)
         && data.hostProfile.uid == data.hostId
         && (data.guestProfile == null || (isValidParticipant(data.guestProfile) && data.guestProfile.uid == data.guestId))

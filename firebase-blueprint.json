@@ -238,7 +238,7 @@
         },
         "format": {
           "type": "string",
-          "enum": ["classic", "bo3", "bo5"]
+          "enum": ["bo6"]
         },
         "status": {
           "type": "string",
@@ -313,7 +313,7 @@
         },
         "format": {
           "type": "string",
-          "enum": ["classic", "bo3", "bo5"]
+          "enum": ["bo6"]
         },
         "targetWins": {
           "type": "number"

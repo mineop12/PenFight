@@ -317,7 +317,7 @@ export async function settleRankedMatch(
   }
 
   const won = room.winner === slot;
-  const knockouts = Math.max(0, Math.min(3, Math.floor(room.scores[slot] ?? 0)));
+  const knockouts = Math.max(0, Math.min(4, Math.floor(room.scores[slot] ?? 0)));
   const calculation = calculateRankedMatchXp(currentEntry.rankXp, won, knockouts);
 
   const nextEntry: LeaderboardEntry = {

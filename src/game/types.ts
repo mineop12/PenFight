@@ -1,5 +1,5 @@
 export type GameMode = 'practice' | 'local' | 'online';
-export type MatchFormat = 'classic' | 'bo3' | 'bo5';
+export type MatchFormat = 'bo6';
 export type PlayerSlot = 'p1' | 'p2';
 export type GameShellState = 'title' | 'lobby' | 'waiting' | 'playing' | 'paused' | 'gameover';
 export type RoundPhase = 'aiming' | 'resolving' | 'round_over' | 'match_over';

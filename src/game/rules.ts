@@ -46,15 +46,8 @@ export function isValidRoomCodeFormat(code: string): boolean {
   return /^[A-Z2-9]{6}$/.test(code);
 }
 
-export function getTargetWinsForFormat(format: MatchFormat): number {
-  switch (format) {
-    case 'classic':
-      return 1;
-    case 'bo3':
-      return 2;
-    case 'bo5':
-      return 3;
-  }
+export function getTargetWinsForFormat(_format: MatchFormat): number {
+  return 4;
 }
 
 export function getInitialPenStates(): { p1: PenPhysicsState; p2: PenPhysicsState } {

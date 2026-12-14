@@ -75,22 +75,26 @@ test('losing ranked matches reduces a small amount of XP, floors at 0, and detec
 test('ranked matchmaking prioritizes closest-rank opponents and expands window over time', () => {
   const now = 1_000_000;
   const candidates = [
-    { uid: 'self', displayName: 'Me', rankXp: 800, format: 'bo3' as const, heartbeatMs: now - 1000, status: 'searching' as const },
-    { uid: 'far', displayName: 'Legend', rankXp: 4800, format: 'bo3' as const, heartbeatMs: now - 2000, status: 'searching' as const },
-    { uid: 'close', displayName: 'GoldRival', rankXp: 890, format: 'bo3' as const, heartbeatMs: now - 1500, status: 'searching' as const },
-    { uid: 'wrongFmt', displayName: 'ClassicGuy', rankXp: 805, format: 'classic' as const, heartbeatMs: now - 1000, status: 'searching' as const },
-    { uid: 'stale', displayName: 'Ghost', rankXp: 800, format: 'bo3' as const, heartbeatMs: now - 60_000, status: 'searching' as const },
+    { uid: 'self', displayName: 'Me', rankXp: 800, format: 'bo6' as const, heartbeatMs: now - 1000, status: 'searching' as const },
+    { uid: 'far', displayName: 'Legend', rankXp: 4800, format: 'bo6' as const, heartbeatMs: now - 2000, status: 'searching' as const },
+    { uid: 'close', displayName: 'GoldRival', rankXp: 890, format: 'bo6' as const, heartbeatMs: now - 1500, status: 'searching' as const },
+    { uid: 'stale', displayName: 'Ghost', rankXp: 800, format: 'bo6' as const, heartbeatMs: now - 60_000, status: 'searching' as const },
   ];
 
-  // Tight initial window (±250 XP): picks close GoldRival, ignores self/wrongFmt/stale/far
+  // Tight initial window (±250 XP): picks close GoldRival, ignores self/stale/far
   assert.equal(getMatchmakingXpWindow(2), 250);
-  const picked = selectBestRankedOpponent('self', 800, 'bo3', candidates, 2, now);
+  const picked = selectBestRankedOpponent('self', 800, 'bo6', candidates, 2, now);
   assert.equal(picked?.uid, 'close');
 
   // If only far opponent exists, skipped at 2s, matched at 26s open window
   const onlyFar = candidates.filter((c) => c.uid === 'far');
-  assert.equal(selectBestRankedOpponent('self', 800, 'bo3', onlyFar, 2, now), null);
-  assert.equal(selectBestRankedOpponent('self', 800, 'bo3', onlyFar, 26, now)?.uid, 'far');
+  assert.equal(selectBestRankedOpponent('self', 800, 'bo6', onlyFar, 2, now), null);
+  assert.equal(selectBestRankedOpponent('self', 800, 'bo6', onlyFar, 26, now)?.uid, 'far');
+
+  // Best of 6 (4 KOs) ranked win XP: +35 base + 4*10 KO bonus = +75 XP
+  const bo6Win = calculateRankedMatchXp(0, true, 4);
+  assert.equal(bo6Win.knockouts, 4);
+  assert.equal(bo6Win.totalDelta, 75);
 
   // Deterministic claim ID format
   assert.equal(buildRankedClaimId('K7M4P9', 2, 'user_123'), 'K7M4P9_m2_user_123');

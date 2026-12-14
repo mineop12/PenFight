@@ -15,8 +15,9 @@ import type { User } from 'firebase/auth';
 import { isFirebaseConfigured } from '../firebase/config';
 import { getActiveTransportName } from '../multiplayer/roomService';
 import type { MatchmakingStatusUpdate } from '../multiplayer/rankedService';
-import type { MatchFormat, PlayerProfileData } from '../game/types';
+import type { PlayerProfileData } from '../game/types';
 import { RankEmblemSvg, RankProgressCard } from './RankBadge';
+import { UsernameInlineEditor } from './UsernameInlineEditor';
 import { getRankProgress } from '../game/ranks';
 
 interface Props {
@@ -24,10 +25,9 @@ interface Props {
   authLoading: boolean;
   profile: PlayerProfileData;
   globalRankPosition: number | null;
-  selectedFormat: MatchFormat;
   initialRoomCode?: string;
   matchmakingStatus: MatchmakingStatusUpdate | null;
-  onSelectFormat: (format: MatchFormat) => void;
+  onChangeDisplayName: (name: string) => void;
   onSignInGoogle: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onStartRankedMatchmaking: () => Promise<void>;
@@ -45,10 +45,9 @@ export function OnlineLobby({
   authLoading,
   profile,
   globalRankPosition,
-  selectedFormat,
   initialRoomCode = '',
   matchmakingStatus,
-  onSelectFormat,
+  onChangeDisplayName,
   onSignInGoogle,
   onSignOut,
   onStartRankedMatchmaking,
@@ -191,21 +190,23 @@ export function OnlineLobby({
                 {/* Signed-in Identity + Competitive Rank Card */}
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3.5 rounded-lg bg-[#f3ecdc] border border-[#d8cdb8] text-xs sm:text-sm">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <span
                         className="w-3 h-3 rounded-full shrink-0"
                         style={{ backgroundColor: profile.profileColor }}
                       />
-                      <span className="font-semibold truncate">{profile.displayName}</span>
-                      <span className="text-xs text-[#6b5c4d] truncate">
-                        · {user.email || 'Signed In'}
-                      </span>
+                      <UsernameInlineEditor
+                        displayName={profile.displayName}
+                        disabled={isSearching}
+                        showEditLabel
+                        onSave={onChangeDisplayName}
+                      />
                     </div>
                     <button
                       type="button"
                       disabled={isSearching}
                       onClick={() => void onSignOut()}
-                      className="text-xs font-semibold text-[#b91c1c] hover:underline disabled:opacity-40 cursor-pointer"
+                      className="text-xs font-semibold text-[#b91c1c] hover:underline disabled:opacity-40 cursor-pointer shrink-0"
                     >
                       Sign Out
                     </button>
@@ -221,26 +222,10 @@ export function OnlineLobby({
                   />
                 </div>
 
-                {/* Match Format Selector (Shared for Ranked & Private) */}
-                <div>
-                  <span className="block text-xs font-bold text-[#5a4d41] mb-1.5">Match Format</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(['classic', 'bo3', 'bo5'] as MatchFormat[]).map((fmt) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        disabled={isSearching}
-                        onClick={() => onSelectFormat(fmt)}
-                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-                          selectedFormat === fmt
-                            ? 'bg-[#1e3a8a] text-white'
-                            : 'bg-[#ede5d4] text-[#4a3e33] hover:bg-[#e2d7c2]'
-                        }`}
-                      >
-                        {fmt === 'classic' ? 'Classic (1 pt)' : fmt === 'bo3' ? 'Best of 3' : 'Best of 5'}
-                      </button>
-                    ))}
-                  </div>
+                {/* Match Format Badge (Best of 6 Only) */}
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-[#ede5d4] border border-[#dbd0ba]">
+                  <span className="text-xs font-bold text-[#5a4d41]">Match Format</span>
+                  <span className="text-xs font-bold text-[#1e3a8a]">Best of 6 · First to 4</span>
                 </div>
 
                 {/* PRIMARY: Competitive Ranked Matchmaking */}
@@ -276,7 +261,7 @@ export function OnlineLobby({
                               {matchmakingStatus.statusText}
                             </div>
                             <div className="text-xs text-[#475569] tabular-nums">
-                              Format: {selectedFormat.toUpperCase()} · Elapsed{' '}
+                              Format: Best of 6 · Elapsed{' '}
                               <span className="font-mono-code font-bold">
                                 {formatTimer(matchmakingStatus.elapsedSeconds)}
                               </span>

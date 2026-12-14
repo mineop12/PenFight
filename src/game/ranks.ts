@@ -211,7 +211,7 @@ export function calculateRankedMatchXp(
   knockouts: number
 ): RankedMatchCalculation {
   const before = getRankProgress(currentXp);
-  const safeKos = Math.max(0, Math.min(3, Math.floor(Number.isFinite(knockouts) ? knockouts : 0)));
+  const safeKos = Math.max(0, Math.min(4, Math.floor(Number.isFinite(knockouts) ? knockouts : 0)));
 
   let baseDelta: number;
   let koBonus: number;

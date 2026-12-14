@@ -27,10 +27,8 @@ test('generateRoomCode produces valid 6-character unambiguous uppercase codes', 
   }
 });
 
-test('getTargetWinsForFormat maps classic, bo3, and bo5 accurately', () => {
-  assert.equal(getTargetWinsForFormat('classic'), 1);
-  assert.equal(getTargetWinsForFormat('bo3'), 2);
-  assert.equal(getTargetWinsForFormat('bo5'), 3);
+test('getTargetWinsForFormat maps Best of 6 (bo6) to First to 4', () => {
+  assert.equal(getTargetWinsForFormat('bo6'), 4);
 });
 
 test('isPenOffDesk detects on-desk pens and completely knocked-off pens', () => {
@@ -71,42 +69,42 @@ test('computeFlickImpulse cancels tiny drags, launches opposite drag, clamps max
   assert.ok(Math.abs(spinShot.spin) > 0.05);
 });
 
-test('resolveTurnOutcome awards points properly for KO, self-KO, double-KO, and Best-of-3 match completion', () => {
+test('resolveTurnOutcome awards points properly for KO, self-KO, double-KO, and Best-of-6 match completion', () => {
   // No knockout -> switch turn
   const noKo = resolveTurnOutcome({
     p1Off: false,
     p2Off: false,
     activeTurn: 'p1',
     scores: { p1: 0, p2: 0 },
-    targetWins: 2,
+    targetWins: 4,
   });
   assert.equal(noKo.knockedOut, 'none');
   assert.equal(noKo.roundWinner, null);
   assert.equal(noKo.nextTurn, 'p2');
   assert.equal(noKo.matchWinner, null);
 
-  // P1 knocks P2 off -> P1 gets point 1 of 2
+  // P1 knocks P2 off -> P1 gets point 1 of 4
   const ko1 = resolveTurnOutcome({
     p1Off: false,
     p2Off: true,
     activeTurn: 'p1',
     scores: { p1: 0, p2: 0 },
-    targetWins: 2,
+    targetWins: 4,
   });
   assert.equal(ko1.roundWinner, 'p1');
   assert.deepEqual(ko1.nextScores, { p1: 1, p2: 0 });
   assert.equal(ko1.matchWinner, null);
 
-  // P1 knocks P2 off again -> P1 wins Bo3 match
-  const ko2 = resolveTurnOutcome({
+  // P1 knocks P2 off for 4th point -> P1 wins Best of 6 match
+  const ko4 = resolveTurnOutcome({
     p1Off: false,
     p2Off: true,
     activeTurn: 'p1',
-    scores: { p1: 1, p2: 0 },
-    targetWins: 2,
+    scores: { p1: 3, p2: 2 },
+    targetWins: 4,
   });
-  assert.equal(ko2.matchWinner, 'p1');
-  assert.deepEqual(ko2.nextScores, { p1: 2, p2: 0 });
+  assert.equal(ko4.matchWinner, 'p1');
+  assert.deepEqual(ko4.nextScores, { p1: 4, p2: 2 });
 
   // Double KO on P1's shot -> P2 wins round (self-sacrifice rule)
   const doubleKo = resolveTurnOutcome({
@@ -114,7 +112,7 @@ test('resolveTurnOutcome awards points properly for KO, self-KO, double-KO, and 
     p2Off: true,
     activeTurn: 'p1',
     scores: { p1: 0, p2: 0 },
-    targetWins: 2,
+    targetWins: 4,
   });
   assert.equal(doubleKo.knockedOut, 'both');
   assert.equal(doubleKo.roundWinner, 'p2');
