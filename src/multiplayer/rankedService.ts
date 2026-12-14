@@ -459,6 +459,7 @@ export async function startRankedMatchmaking(options: {
       await removeMyTicket();
       options.onMatched(room, slot);
     } catch (err) {
+      await removeMyTicket();
       options.onError(
         err instanceof Error ? err.message : 'Failed to join matched ranked room.'
       );

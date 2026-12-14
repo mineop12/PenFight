@@ -27,12 +27,22 @@ test('Dirty Dozen #4, #10, #12: Shadow fields, velocity bounds, and server times
 });
 
 test('Dirty Dozen #5-9: Turn ownership, sequence monotonicity, immutability, and terminal locking are enforced', () => {
-  assert.ok(rulesText.includes("prev.turn == 'p1' && isHost"));
-  assert.ok(rulesText.includes("prev.turn == 'p2' && isGuest"));
+  assert.ok(rulesText.includes("prev.turn == 'p1' && request.auth.uid == prev.hostId && data.lastShot.by == 'p1'"));
+  assert.ok(rulesText.includes("prev.turn == 'p2' && prev.guestId != '' && request.auth.uid == prev.guestId && data.lastShot.by == 'p2'"));
   assert.ok(rulesText.includes('data.turnSeq == prev.turnSeq + 1'));
   assert.ok(rulesText.includes('incoming().hostId == existing().hostId'));
   assert.ok(rulesText.includes('incoming().isRanked == existing().isRanked'));
-  assert.ok(rulesText.includes("prev.status == 'finished'"));
+  assert.ok(rulesText.includes("existing().status == 'finished'"));
+  assert.ok(rulesText.includes('data.winner == prev.winner'));
+  assert.ok(rulesText.includes('data.scores.p1 == prev.scores.p1'));
+  assert.ok(rulesText.includes('data.scores.p2 == prev.scores.p2'));
+
+  // Ensure room validation & update helpers avoid let bindings for Firestore Enterprise compatibility
+  const roomHelpersStart = rulesText.indexOf('function isValidParticipant(');
+  const roomHelpersEnd = rulesText.indexOf('// --- Collection: /users/{userId} ---');
+  assert.ok(roomHelpersStart > 0 && roomHelpersEnd > roomHelpersStart);
+  const roomHelpersSlice = rulesText.slice(roomHelpersStart, roomHelpersEnd);
+  assert.equal(/\blet\s+/.test(roomHelpersSlice), false, 'Room helpers must not use let bindings');
 
   const hijack = validateOnlineTurnMove(
     { status: 'playing', phase: 'aiming', turn: 'p1', hostId: 'u1', guestId: 'u2', turnSeq: 1 },

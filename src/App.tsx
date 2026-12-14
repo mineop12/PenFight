@@ -569,7 +569,7 @@ export default function App() {
     if (!activeRoomCode) return;
     const ping = (connected: boolean) => {
       const r = onlineRoomRef.current;
-      if (r) {
+      if (r && r.status !== 'finished') {
         void sendPresenceHeartbeat(r, onlineSlot, connected);
       }
     };
