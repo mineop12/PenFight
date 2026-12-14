@@ -18,8 +18,8 @@ test('Dirty Dozen #1-3: Default deny, auth gates, and clean RE2 roomCode/ID hard
 });
 
 test('Dirty Dozen #4, #10, #12: Shadow fields, velocity bounds, and server timestamps are strictly guarded', () => {
-  assert.ok(rulesText.includes('keys.size() == 23'));
-  assert.ok(rulesText.includes('keys.hasOnly(['));
+  assert.ok(rulesText.includes('data.keys().size() == 23'));
+  assert.ok(rulesText.includes('data.keys().hasOnly(['));
   assert.ok(rulesText.includes('shot.vx >= -60 && shot.vx <= 60'));
   assert.ok(rulesText.includes('isServerTime(data.updatedAt)'));
   assert.ok(rulesText.includes('isServerTime(data.createdAt)'));
@@ -30,8 +30,8 @@ test('Dirty Dozen #5-9: Turn ownership, sequence monotonicity, immutability, and
   assert.ok(rulesText.includes("prev.turn == 'p1' && isHost"));
   assert.ok(rulesText.includes("prev.turn == 'p2' && isGuest"));
   assert.ok(rulesText.includes('data.turnSeq == prev.turnSeq + 1'));
-  assert.ok(rulesText.includes('data.hostId == prev.hostId'));
-  assert.ok(rulesText.includes('data.isRanked == prev.isRanked'));
+  assert.ok(rulesText.includes('incoming().hostId == existing().hostId'));
+  assert.ok(rulesText.includes('incoming().isRanked == existing().isRanked'));
   assert.ok(rulesText.includes("prev.status == 'finished'"));
 
   const hijack = validateOnlineTurnMove(
@@ -157,7 +157,7 @@ test('Private Room Join (Action 1), Reconnect (Action 2/3), and Match Lifecycle 
 
   // Action 1 changed keys
   const joinUpdateKeys = ['guestId', 'guestProfile', 'updatedAt'];
-  assert.ok(rulesText.includes("changed.hasOnly(['guestId', 'guestProfile', 'updatedAt'])"));
+  assert.ok(rulesText.includes("affectedKeys().hasOnly(['guestId', 'guestProfile', 'updatedAt'])"));
   assert.equal(joinUpdateKeys.length, 3);
 
   // Action 5 start match changed keys

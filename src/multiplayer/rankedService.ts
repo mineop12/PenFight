@@ -412,6 +412,7 @@ export async function startRankedMatchmaking(options: {
 
   let stopped = false;
   let matchingInFlight = false;
+  let pendingMatchedRoomCode: string | null = null;
   let ticketUnsub: Unsubscribe | null = null;
   let searchInterval: number | null = null;
   let tickInterval: number | null = null;
@@ -450,6 +451,20 @@ export async function startRankedMatchmaking(options: {
     rankXp: myRankXp,
   };
 
+  const joinMatchedRoom = async (roomCode: string) => {
+    matchingInFlight = true;
+    cleanupLocalTimers();
+    try {
+      const { room, slot } = await joinPrivateRoom(roomCode, profileWithVerifiedRank);
+      await removeMyTicket();
+      options.onMatched(room, slot);
+    } catch (err) {
+      options.onError(
+        err instanceof Error ? err.message : 'Failed to join matched ranked room.'
+      );
+    }
+  };
+
   await setDoc(ticketRef, {
     uid,
     displayName: sanitizeDisplayName(options.profile.displayName),
@@ -473,23 +488,11 @@ export async function startRankedMatchmaking(options: {
     (snap) => {
       if (stopped || !snap.exists()) return;
       const ticket = snap.data() as MatchmakingTicket;
-      if (ticket.status === 'matched' && ticket.matchedRoomCode && !matchingInFlight) {
-        matchingInFlight = true;
-        cleanupLocalTimers();
-        void (async () => {
-          try {
-            const { room, slot } = await joinPrivateRoom(
-              ticket.matchedRoomCode,
-              profileWithVerifiedRank
-            );
-            await removeMyTicket();
-            options.onMatched(room, slot);
-          } catch (err) {
-            options.onError(
-              err instanceof Error ? err.message : 'Failed to join matched ranked room.'
-            );
-          }
-        })();
+      if (ticket.status === 'matched' && ticket.matchedRoomCode) {
+        pendingMatchedRoomCode = ticket.matchedRoomCode;
+        if (!matchingInFlight) {
+          void joinMatchedRoom(ticket.matchedRoomCode);
+        }
       }
     },
     (err) => {
@@ -502,6 +505,11 @@ export async function startRankedMatchmaking(options: {
 
   const attemptMatchScan = async () => {
     if (stopped || matchingInFlight || !db) return;
+    if (pendingMatchedRoomCode) {
+      await joinMatchedRoom(pendingMatchedRoomCode);
+      return;
+    }
+
     const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
     const xpWindow = getMatchmakingXpWindow(elapsedSec);
 
@@ -519,6 +527,10 @@ export async function startRankedMatchmaking(options: {
       );
       const snap = await getDocs(q);
       if (stopped || matchingInFlight) return;
+      if (pendingMatchedRoomCode) {
+        await joinMatchedRoom(pendingMatchedRoomCode);
+        return;
+      }
 
       const candidates: MatchmakingCandidate[] = snap.docs.map((d) => {
         const data = d.data() as MatchmakingTicket;
@@ -549,31 +561,48 @@ export async function startRankedMatchmaking(options: {
       const oppRef = doc(db, 'matchmakingQueue', opponent.uid);
 
       try {
-        const claimed = await runTransaction(db, async (tx) => {
-          const oppSnap = await tx.get(oppRef);
-          if (!oppSnap.exists()) return false;
+        const outcome = await runTransaction(db, async (tx) => {
+          const [mySnap, oppSnap] = await Promise.all([tx.get(ticketRef), tx.get(oppRef)]);
+          if (mySnap.exists()) {
+            const myData = mySnap.data() as MatchmakingTicket;
+            if (myData.status === 'matched' && myData.matchedRoomCode) {
+              return { claimed: false, matchedRoomCode: myData.matchedRoomCode };
+            }
+          }
+          if (!oppSnap.exists()) return { claimed: false, matchedRoomCode: null };
           const oppData = oppSnap.data() as MatchmakingTicket;
-          if (oppData.status !== 'searching') return false;
+          if (oppData.status !== 'searching') return { claimed: false, matchedRoomCode: null };
+
           tx.update(oppRef, {
             status: 'matched',
             matchedRoomCode: createdRoom.roomCode,
             matchedBy: uid,
             updatedAt: serverTimestamp(),
           });
-          return true;
+          if (mySnap.exists()) {
+            tx.delete(ticketRef);
+          }
+          return { claimed: true, matchedRoomCode: null };
         });
 
-        if (claimed) {
+        if (outcome.claimed) {
           cleanupLocalTimers();
-          await removeMyTicket();
           options.onMatched(createdRoom, 'p1');
         } else {
-          // Opponent was claimed by someone else — clean up empty room and keep scanning
           await leaveOnlineRoom(createdRoom, 'p1').catch(() => {});
+          const fallbackRoom = outcome.matchedRoomCode || pendingMatchedRoomCode;
+          if (fallbackRoom) {
+            await joinMatchedRoom(fallbackRoom);
+            return;
+          }
           matchingInFlight = false;
         }
       } catch {
         await leaveOnlineRoom(createdRoom, 'p1').catch(() => {});
+        if (pendingMatchedRoomCode) {
+          await joinMatchedRoom(pendingMatchedRoomCode);
+          return;
+        }
         matchingInFlight = false;
       }
     } catch {

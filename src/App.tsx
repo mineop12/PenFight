@@ -469,7 +469,7 @@ export default function App() {
         }
 
         if (room.status === 'playing') {
-          if (shellStateRef.current === 'waiting' || shellStateRef.current === 'gameover') {
+          if (shellStateRef.current !== 'playing' && shellStateRef.current !== 'paused') {
             soundEngine.startAmbience();
             lastAppliedOnlineShotSeqRef.current = room.lastShot?.seq ?? 0;
             setRoundBanner(null);
