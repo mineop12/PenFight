@@ -25,6 +25,7 @@ interface Props {
   onToggleReady: () => Promise<void>;
   onStartMatch: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;
+  errorMessage?: string | null;
   busy: boolean;
 }
 
@@ -36,6 +37,7 @@ export function WaitingRoom({
   onToggleReady,
   onStartMatch,
   onLeaveRoom,
+  errorMessage,
   busy,
 }: Props) {
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
@@ -389,6 +391,14 @@ export function WaitingRoom({
             </button>
           )}
         </div>
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-4 p-3 rounded-lg bg-[#fef2f2] border border-[#fca5a5] text-xs sm:text-sm text-[#991b1b]"
+          >
+            {errorMessage}
+          </div>
+        )}
       </div>
     </main>
   );

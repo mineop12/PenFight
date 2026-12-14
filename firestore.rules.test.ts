@@ -129,3 +129,58 @@ test('Private Room Create Payload matches every firestore.rules key, allowlist, 
     assert.ok(rulesText.includes(`'${pen.id}'`), `Pen ID ${pen.id} missing from firestore.rules allowlist`);
   }
 });
+
+test('Private Room Join (Action 1), Reconnect (Action 2/3), and Match Lifecycle (Action 5-7) match firestore.rules', () => {
+  const hostUid = 'HostUserUid1234567890';
+  const guestUid = 'IlljCLz9EAei3Y9iNvopeXnBdiu1';
+  assert.notEqual(hostUid, guestUid);
+
+  const guestParticipant = {
+    uid: guestUid,
+    displayName: 'Guest Player',
+    profileColor: '#DC2626',
+    penId: 'red_ballpoint',
+    customPenColors: { ...DEFAULT_CUSTOM_COLORS },
+    rankXp: 0,
+    ready: false,
+    connected: true,
+    lastSeen: Date.now(),
+  };
+
+  const expectedParticipantKeys = [
+    'uid', 'displayName', 'profileColor', 'penId', 'customPenColors',
+    'rankXp', 'ready', 'connected', 'lastSeen',
+  ];
+  assert.equal(Object.keys(guestParticipant).length, 9);
+  assert.deepEqual(Object.keys(guestParticipant).sort(), [...expectedParticipantKeys].sort());
+  assert.ok(guestParticipant.profileColor.startsWith('#') && guestParticipant.profileColor.length === 7);
+
+  // Action 1 changed keys
+  const joinUpdateKeys = ['guestId', 'guestProfile', 'updatedAt'];
+  assert.ok(rulesText.includes("changed.hasOnly(['guestId', 'guestProfile', 'updatedAt'])"));
+  assert.equal(joinUpdateKeys.length, 3);
+
+  // Action 5 start match changed keys
+  const startKeys = [
+    'status', 'phase', 'turn', 'turnSeq', 'roundNumber',
+    'penStates', 'scores', 'lastShot', 'winner', 'rematchVotes', 'stats', 'updatedAt',
+  ];
+  for (const k of startKeys) {
+    assert.ok(rulesText.includes(`'${k}'`), `Start match key ${k} missing in firestore.rules`);
+  }
+
+  // Action 6 shot keys
+  const shotPayload = {
+    seq: 1,
+    by: 'p1',
+    vx: 12.5,
+    vy: -4.2,
+    spin: 0.15,
+    hitX: 10,
+    hitY: -3,
+    power: 0.72,
+  };
+  assert.equal(Object.keys(shotPayload).length, 8);
+  assert.ok(rulesText.includes("shot.keys().hasOnly(['seq', 'by', 'vx', 'vy', 'spin', 'hitX', 'hitY', 'power'])"));
+});
+

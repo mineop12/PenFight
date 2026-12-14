@@ -59,9 +59,10 @@ service cloud.firestore {
     }
 
     function isValidCustomColors(cc) {
+      let keys = cc.keys();
       return cc is map
-        && cc.keys().size() == 3
-        && cc.keys().hasOnly(['barrel', 'cap', 'trim'])
+        && keys.size() == 3
+        && keys.hasOnly(['barrel', 'cap', 'trim'])
         && isValidHexColor(cc.barrel)
         && isValidHexColor(cc.cap)
         && isValidHexColor(cc.trim);
@@ -264,9 +265,10 @@ service cloud.firestore {
     }
 
     function isValidParticipant(p, expectedUid) {
+      let keys = p.keys();
       return p is map
-        && p.keys().size() == 9
-        && p.keys().hasOnly(['uid', 'displayName', 'profileColor', 'penId', 'customPenColors', 'rankXp', 'ready', 'connected', 'lastSeen'])
+        && keys.size() == 9
+        && keys.hasOnly(['uid', 'displayName', 'profileColor', 'penId', 'customPenColors', 'rankXp', 'ready', 'connected', 'lastSeen'])
         && p.uid == expectedUid
         && p.displayName is string && p.displayName.size() >= 1 && p.displayName.size() <= 24
         && isValidHexColor(p.profileColor)
@@ -279,18 +281,20 @@ service cloud.firestore {
     }
 
     function isValidPenState(s) {
+      let keys = s.keys();
       return s is map
-        && s.keys().size() == 3
-        && s.keys().hasOnly(['x', 'y', 'angle'])
+        && keys.size() == 3
+        && keys.hasOnly(['x', 'y', 'angle'])
         && s.x is number && s.x >= -600 && s.x <= 1600
         && s.y is number && s.y >= -600 && s.y <= 1200
         && s.angle is number && s.angle >= -100 && s.angle <= 100;
     }
 
     function isValidPenStates(ps) {
+      let keys = ps.keys();
       return ps is map
-        && ps.keys().size() == 2
-        && ps.keys().hasOnly(['p1', 'p2'])
+        && keys.size() == 2
+        && keys.hasOnly(['p1', 'p2'])
         && isValidPenState(ps.p1)
         && isValidPenState(ps.p2);
     }

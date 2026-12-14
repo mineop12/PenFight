@@ -1071,21 +1071,30 @@ export default function App() {
           onAddFriend={authUser ? handleAddFriend : undefined}
           busy={lobbyBusy}
           onToggleReady={async () => {
+            setLobbyError(null);
             const curReady =
               onlineSlot === 'p1'
                 ? onlineRoom.hostProfile.ready
                 : Boolean(onlineRoom.guestProfile?.ready);
-            await updateParticipantReady(onlineRoom, onlineSlot, !curReady);
+            try {
+              await updateParticipantReady(onlineRoom, onlineSlot, !curReady);
+            } catch (err) {
+              setLobbyError(err instanceof Error ? err.message : 'Unable to update ready status.');
+            }
           }}
           onStartMatch={async () => {
             setLobbyBusy(true);
+            setLobbyError(null);
             try {
               await startOnlineMatch(onlineRoom);
+            } catch (err) {
+              setLobbyError(err instanceof Error ? err.message : 'Unable to start match.');
             } finally {
               setLobbyBusy(false);
             }
           }}
           onLeaveRoom={handleLeaveOnlineRoom}
+          errorMessage={lobbyError}
         />
       )}
 

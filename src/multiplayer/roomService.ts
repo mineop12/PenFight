@@ -165,8 +165,8 @@ export function getActiveTransportName(): 'Firebase Realtime Database' | 'Fireba
   return hasRealtimeDatabaseUrl && rtdb ? 'Firebase Realtime Database' : 'Firebase Firestore (Real-Time Sync)';
 }
 
-function sanitizeDisplayName(name: string): string {
-  const trimmed = name.trim().slice(0, 24);
+function sanitizeDisplayName(name: unknown): string {
+  const trimmed = String(name ?? '').trim().slice(0, 24);
   return trimmed.length > 0 ? trimmed : 'Student';
 }
 
@@ -201,6 +201,25 @@ function toParticipant(profile: PlayerProfileData, uid: string, ready = false): 
     rankXp: Math.max(0, Math.min(1_000_000, safeRankXp)),
     ready,
     connected: true,
+    lastSeen: Date.now(),
+  };
+}
+
+function sanitizeExistingParticipant(
+  existing: Partial<ParticipantProfile> | null | undefined,
+  uid: string,
+  overrides: { ready?: boolean; connected?: boolean } = {}
+): ParticipantProfile {
+  const safeRankXp = Number.isFinite(existing?.rankXp) ? Math.floor(Number(existing?.rankXp)) : 0;
+  return {
+    uid,
+    displayName: sanitizeDisplayName(existing?.displayName),
+    profileColor: sanitizeHexColor(existing?.profileColor, '#2563EB'),
+    penId: sanitizePenId(existing?.penId),
+    customPenColors: sanitizeCustomColors(existing?.customPenColors),
+    rankXp: Math.max(0, Math.min(1_000_000, safeRankXp)),
+    ready: overrides.ready ?? Boolean(existing?.ready),
+    connected: overrides.connected ?? true,
     lastSeen: Date.now(),
   };
 }
@@ -410,56 +429,93 @@ export async function joinPrivateRoom(
   if (!db) throw new Error('Firestore is not configured.');
   const roomRef = doc(db, 'rooms', roomCode);
   const path = `rooms/${roomCode}`;
-  try {
-    return await runTransaction(db, async (tx) => {
-      const snap = await tx.get(roomRef);
-      if (!snap.exists()) {
-        throw new Error(`Room "${roomCode}" was not found.`);
-      }
-      const data = snap.data() as RoomState;
 
-      // Reconnection check
-      if (data.hostId === user.uid) {
-        const updatedHost: ParticipantProfile = {
-          ...data.hostProfile,
-          connected: true,
-          lastSeen: Date.now(),
+  const attemptJoinTransaction = async (): Promise<{
+    result?: { room: RoomState; slot: PlayerSlot };
+    op: OperationType;
+    error?: unknown;
+  }> => {
+    let op: OperationType = OperationType.GET;
+    try {
+      const result = await runTransaction(db!, async (tx) => {
+        op = OperationType.GET;
+        const snap = await tx.get(roomRef);
+        if (!snap.exists()) {
+          throw new Error(`Room "${roomCode}" was not found.`);
+        }
+        const data = snap.data() as RoomState;
+
+        // Reconnection check (sanitize full participant payload so every rule-required field is present)
+        if (data.hostId === user.uid) {
+          const updatedHost = sanitizeExistingParticipant(data.hostProfile, user.uid, {
+            connected: true,
+          });
+          op = OperationType.UPDATE;
+          tx.update(roomRef, { hostProfile: updatedHost, updatedAt: serverTimestamp() });
+          return { room: { ...data, hostProfile: updatedHost }, slot: 'p1' as PlayerSlot };
+        }
+
+        if (data.guestId === user.uid && data.guestProfile) {
+          const updatedGuest = sanitizeExistingParticipant(data.guestProfile, user.uid, {
+            connected: true,
+          });
+          op = OperationType.UPDATE;
+          tx.update(roomRef, { guestProfile: updatedGuest, updatedAt: serverTimestamp() });
+          return { room: { ...data, guestProfile: updatedGuest }, slot: 'p2' as PlayerSlot };
+        }
+
+        if (data.status !== 'waiting' || data.guestId !== '') {
+          throw new Error('This room is already full or in progress.');
+        }
+
+        op = OperationType.UPDATE;
+        tx.update(roomRef, {
+          guestId: user.uid,
+          guestProfile: participant,
+          updatedAt: serverTimestamp(),
+        });
+
+        return {
+          room: { ...data, guestId: user.uid, guestProfile: participant },
+          slot: 'p2' as PlayerSlot,
         };
-        tx.update(roomRef, { hostProfile: updatedHost, updatedAt: serverTimestamp() });
-        return { room: { ...data, hostProfile: updatedHost }, slot: 'p1' as PlayerSlot };
-      }
-
-      if (data.guestId === user.uid && data.guestProfile) {
-        const updatedGuest: ParticipantProfile = {
-          ...data.guestProfile,
-          connected: true,
-          lastSeen: Date.now(),
-        };
-        tx.update(roomRef, { guestProfile: updatedGuest, updatedAt: serverTimestamp() });
-        return { room: { ...data, guestProfile: updatedGuest }, slot: 'p2' as PlayerSlot };
-      }
-
-      if (data.status !== 'waiting' || data.guestId !== '') {
-        throw new Error('This room is already full or in progress.');
-      }
-
-      tx.update(roomRef, {
-        guestId: user.uid,
-        guestProfile: participant,
-        updatedAt: serverTimestamp(),
       });
-
-      return {
-        room: { ...data, guestId: user.uid, guestProfile: participant },
-        slot: 'p2' as PlayerSlot,
-      };
-    });
-  } catch (error) {
-    if (error instanceof Error && (error.message.includes('not found') || error.message.includes('already full'))) {
-      throw error;
+      return { result, op };
+    } catch (error) {
+      return { op, error };
     }
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  };
+
+  let attempt = await attemptJoinTransaction();
+  if (attempt.result) return attempt.result;
+
+  const firstCode = (attempt.error as { code?: string })?.code;
+  if (firstCode === 'permission-denied') {
+    // Refresh Auth ID token once in case email_verified / session token was stale
+    try {
+      await user.getIdToken(true);
+    } catch {
+      // ignore token refresh failure and fall through to error handling
+    }
+    attempt = await attemptJoinTransaction();
+    if (attempt.result) return attempt.result;
   }
+
+  const finalError = attempt.error;
+  if (
+    finalError instanceof Error &&
+    (finalError.message.includes('not found') || finalError.message.includes('already full'))
+  ) {
+    throw finalError;
+  }
+
+  // If allow get was denied even after token refresh, the room already has 2 players or started
+  const finalCode = (finalError as { code?: string })?.code;
+  if (attempt.op === OperationType.GET && finalCode === 'permission-denied') {
+    throw new Error('This room is already full or in progress.');
+  }
+
+  handleFirestoreError(finalError, attempt.op, path);
 }
 
 export function subscribeToRoom(
@@ -502,8 +558,9 @@ export async function updateParticipantReady(
   ready: boolean
 ): Promise<void> {
   const current = slot === 'p1' ? room.hostProfile : room.guestProfile;
-  if (!current) return;
-  const updated: ParticipantProfile = { ...current, ready, connected: true, lastSeen: Date.now() };
+  const expectedUid = slot === 'p1' ? room.hostId : room.guestId;
+  if (!current || !expectedUid) return;
+  const updated = sanitizeExistingParticipant(current, expectedUid, { ready, connected: true });
   const field = slot === 'p1' ? 'hostProfile' : 'guestProfile';
 
   if (hasRealtimeDatabaseUrl && rtdb) {
@@ -522,6 +579,18 @@ export async function updateParticipantReady(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if ((error as { code?: string })?.code === 'permission-denied' && auth?.currentUser) {
+      try {
+        await auth.currentUser.getIdToken(true);
+        await updateDoc(doc(db, 'rooms', room.roomCode), {
+          [field]: updated,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -532,8 +601,9 @@ export async function sendPresenceHeartbeat(
   connected = true
 ): Promise<void> {
   const current = slot === 'p1' ? room.hostProfile : room.guestProfile;
-  if (!current) return;
-  const updated: ParticipantProfile = { ...current, connected, lastSeen: Date.now() };
+  const expectedUid = slot === 'p1' ? room.hostId : room.guestId;
+  if (!current || !expectedUid) return;
+  const updated = sanitizeExistingParticipant(current, expectedUid, { connected });
   const field = slot === 'p1' ? 'hostProfile' : 'guestProfile';
 
   if (hasRealtimeDatabaseUrl && rtdb) {
@@ -556,7 +626,11 @@ export async function sendPresenceHeartbeat(
 }
 
 export async function startOnlineMatch(room: RoomState): Promise<void> {
-  const initialPens = getInitialPenStates();
+  const rawInitialPens = getInitialPenStates();
+  const initialPens = {
+    p1: clampPenStateForRules(rawInitialPens.p1),
+    p2: clampPenStateForRules(rawInitialPens.p2),
+  };
   const payload = {
     status: 'playing',
     phase: 'aiming',
@@ -587,6 +661,18 @@ export async function startOnlineMatch(room: RoomState): Promise<void> {
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if ((error as { code?: string })?.code === 'permission-denied' && auth?.currentUser) {
+      try {
+        await auth.currentUser.getIdToken(true);
+        await updateDoc(doc(db, 'rooms', room.roomCode), {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -704,7 +790,11 @@ export async function commitOnlineTurnResult(
 }
 
 export async function advanceOnlineNextRound(room: RoomState): Promise<void> {
-  const initialPens = getInitialPenStates();
+  const rawInitialPens = getInitialPenStates();
+  const initialPens = {
+    p1: clampPenStateForRules(rawInitialPens.p1),
+    p2: clampPenStateForRules(rawInitialPens.p2),
+  };
   const payload = {
     penStates: initialPens,
     turn: room.turn,
@@ -769,7 +859,11 @@ export async function voteOnlineRematch(room: RoomState, slot: PlayerSlot): Prom
   const bothReady = nextVotes.p1 && nextVotes.p2;
 
   if (bothReady) {
-    const initialPens = getInitialPenStates();
+    const rawInitialPens = getInitialPenStates();
+    const initialPens = {
+      p1: clampPenStateForRules(rawInitialPens.p1),
+      p2: clampPenStateForRules(rawInitialPens.p2),
+    };
     const resetPayload = {
       status: 'playing',
       phase: 'aiming',
