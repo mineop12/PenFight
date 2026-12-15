@@ -81,9 +81,11 @@ export interface RoundLoadConfig {
 interface Pen3DActor {
   slot: PlayerSlot;
   style: PenSoundStyle;
+  accentColorHex: number;
   body: Matter.Body;
   rig: Pen3DRig;
   rollAngle: number;
+  trailCooldown: number;
   fellOff: boolean;
   fallProgress: number;
   fallX: number;
@@ -110,10 +112,34 @@ interface SparkParticle {
   vx: number;
   vy: number;
   vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  vrx: number;
+  vry: number;
+  vrz: number;
   life: number;
   maxLife: number;
   size: number;
   color: number;
+}
+
+interface PuffParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  startSize: number;
+  endSize: number;
+  peakAlpha: number;
+  r: number;
+  g: number;
+  b: number;
 }
 
 // Canonical 2D desk center mapped to Three.js world origin (0, 0, 0)
@@ -150,7 +176,8 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
-const SPARK_COUNT = 72;
+const SPARK_COUNT = 104;
+const PUFF_COUNT = 96;
 
 export class PenFight3DScene {
   private container: HTMLElement;
@@ -236,6 +263,16 @@ export class PenFight3DScene {
   private sparks: SparkParticle[] = [];
   private sparkCursor = 0;
 
+  // Pooled 3D soft-glow chalk/trail/impact puff particles (ShaderMaterial Points, zero GC)
+  private puffPoints: THREE.Points;
+  private puffMat: THREE.ShaderMaterial;
+  private puffPositions: Float32Array;
+  private puffColors: Float32Array;
+  private puffSizes: Float32Array;
+  private puffAlphas: Float32Array;
+  private puffs: PuffParticle[] = [];
+  private puffCursor = 0;
+
   // Floating sunlit classroom dust motes & 3D collision shockwave ring
   private rimLight: THREE.DirectionalLight;
   private windowSoftbox: THREE.RectAreaLight | null = null;
@@ -258,6 +295,7 @@ export class PenFight3DScene {
   private readonly projVec = new THREE.Vector3();
   private readonly dummyMatrix = new THREE.Matrix4();
   private readonly dummyPos = new THREE.Vector3();
+  private readonly dummyEuler = new THREE.Euler();
   private readonly dummyQuat = new THREE.Quaternion();
   private readonly dummyScale = new THREE.Vector3();
   private readonly scratchColor = new THREE.Color();
@@ -488,7 +526,7 @@ export class PenFight3DScene {
     this.aimGroup.add(this.cueChevron);
 
     // 7. Pooled 3D InstancedMesh Sparks
-    const sparkGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const sparkGeo = new THREE.OctahedronGeometry(0.068, 0);
     const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARK_COUNT);
     this.sparkMesh.frustumCulled = false;
@@ -504,6 +542,12 @@ export class PenFight3DScene {
         vx: 0,
         vy: 0,
         vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        vrx: 0,
+        vry: 0,
+        vrz: 0,
         life: 0,
         maxLife: 0.35,
         size: 1,
@@ -515,6 +559,88 @@ export class PenFight3DScene {
     this.sparkMesh.instanceMatrix.needsUpdate = true;
     if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.sparkMesh);
+
+    // 7a. Pooled 3D Soft Glow & Chalk-Dust Puff Particles (zero-GC ShaderMaterial Points)
+    this.puffPositions = new Float32Array(PUFF_COUNT * 3);
+    this.puffColors = new Float32Array(PUFF_COUNT * 3);
+    this.puffSizes = new Float32Array(PUFF_COUNT);
+    this.puffAlphas = new Float32Array(PUFF_COUNT);
+    for (let i = 0; i < PUFF_COUNT; i++) {
+      this.puffPositions[i * 3 + 1] = -10;
+      this.puffColors[i * 3] = 1;
+      this.puffColors[i * 3 + 1] = 1;
+      this.puffColors[i * 3 + 2] = 1;
+      this.puffs.push({
+        active: false,
+        x: 0,
+        y: -10,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.35,
+        startSize: 0.4,
+        endSize: 0.9,
+        peakAlpha: 0.5,
+        r: 1,
+        g: 1,
+        b: 1,
+      });
+    }
+    const puffGeo = new THREE.BufferGeometry();
+    const puffPosAttr = new THREE.BufferAttribute(this.puffPositions, 3);
+    puffPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const puffColAttr = new THREE.BufferAttribute(this.puffColors, 3);
+    puffColAttr.setUsage(THREE.DynamicDrawUsage);
+    const puffSizeAttr = new THREE.BufferAttribute(this.puffSizes, 1);
+    puffSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    const puffAlphaAttr = new THREE.BufferAttribute(this.puffAlphas, 1);
+    puffAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    puffGeo.setAttribute('position', puffPosAttr);
+    puffGeo.setAttribute('aColor', puffColAttr);
+    puffGeo.setAttribute('aSize', puffSizeAttr);
+    puffGeo.setAttribute('aAlpha', puffAlphaAttr);
+
+    this.puffMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aAlpha;
+        attribute vec3 aColor;
+        varying float vAlpha;
+        varying vec3 vColor;
+        uniform float uPixelRatio;
+        void main() {
+          vAlpha = aAlpha;
+          vColor = aColor;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = aSize * uPixelRatio * (250.0 / max(1.0, -mvPosition.z));
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        varying vec3 vColor;
+        void main() {
+          if (vAlpha <= 0.005) discard;
+          float d = length(gl_PointCoord - vec2(0.5));
+          if (d > 0.5) discard;
+          float halo = smoothstep(0.5, 0.02, d);
+          float core = smoothstep(0.24, 0.0, d);
+          float glow = halo * halo * 0.85 + core * 0.65;
+          gl_FragColor = vec4(vColor, glow * vAlpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.puffPoints = new THREE.Points(puffGeo, this.puffMat);
+    this.puffPoints.frustumCulled = false;
+    this.scene.add(this.puffPoints);
 
     // 7b. Floating sunlit golden dust motes drifting across the desk & classroom
     const dustCount = 56;
@@ -608,8 +734,26 @@ export class PenFight3DScene {
           wx,
           PEN_RADIUS_3D * 1.15,
           wz,
-          Math.round(12 + intensity * 20),
+          Math.round(10 + intensity * 16),
           intensity > 0.55 ? 0xfef08a : 0xffffff
+        );
+        if (intensity > 0.3) {
+          this.spawnBurst3D(
+            wx,
+            PEN_RADIUS_3D * 1.1,
+            wz,
+            Math.round(5 + intensity * 9),
+            0xfb923c
+          );
+        }
+        this.spawnPuffBurst3D(
+          wx,
+          PEN_RADIUS_3D * 0.9,
+          wz,
+          Math.round(5 + intensity * 7),
+          intensity > 0.55 ? 0xfef08a : 0xfff7ed,
+          0.65 + intensity * 0.38,
+          0.74 + intensity * 0.24
         );
         this.spawnShockwave(wx, wz, intensity);
 
@@ -670,6 +814,7 @@ export class PenFight3DScene {
           : Math.min(rawDpr, 1);
     this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
+    this.puffMat.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
 
     // 2. Real-time shadow quality (hardware GPUs)
     const enableShadows = !this.isSoftwareGl && quality !== 'low';
@@ -748,6 +893,7 @@ export class PenFight3DScene {
     this.computeCameraTargets();
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.puffMat.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
   }
 
   public setPaused(paused: boolean): void {
@@ -807,6 +953,7 @@ export class PenFight3DScene {
 
     this.pens.p1 = this.createPenActor('p1', cfg.p1Skin, cfg.p1Color, cfg.penStates.p1);
     this.pens.p2 = this.createPenActor('p2', cfg.p2Skin, cfg.p2Color, cfg.penStates.p2);
+    this.resetVfxParticles();
     this.syncVisuals(0);
     this.updateActiveAura();
     this.renderer.render(this.scene, this.camera);
@@ -895,13 +1042,36 @@ export class PenFight3DScene {
 
     soundEngine.playFlick(impulse.power, actor.style);
     this.triggerHaptic(Math.round(10 + impulse.power * 14));
-    this.spawnBurst3D(
-      toWorldX(actor.body.position.x + impulse.hitX),
+    const hitWx = toWorldX(actor.body.position.x + impulse.hitX);
+    const hitWz = toWorldZ(actor.body.position.y + impulse.hitY);
+    const vLen = Math.hypot(impulse.vx, impulse.vy) || 1;
+    const launchDirX = impulse.vx / vLen;
+    const launchDirZ = impulse.vy / vLen;
+
+    // Directional flick spark spray opposite/across launch + warm desk chalk puff
+    this.spawnDirectionalBurst3D(
+      hitWx,
       PEN_RADIUS_3D,
-      toWorldZ(actor.body.position.y + impulse.hitY),
-      Math.round(6 + impulse.power * 9),
-      0xfef3c7
+      hitWz,
+      -launchDirX,
+      -launchDirZ,
+      Math.round(7 + impulse.power * 10),
+      0xfef3c7,
+      1.05,
+      0.7 + impulse.power * 0.65
     );
+    this.spawnPuffBurst3D(
+      hitWx,
+      PEN_RADIUS_3D * 0.75,
+      hitWz,
+      Math.round(4 + impulse.power * 5),
+      actor.accentColorHex,
+      0.55 + impulse.power * 0.35,
+      0.65 + impulse.power * 0.28
+    );
+    if (impulse.power >= 0.65) {
+      this.spawnShockwave(hitWx, hitWz, impulse.power * 0.45);
+    }
   }
 
   public dispose(): void {
@@ -946,6 +1116,8 @@ export class PenFight3DScene {
     this.cueChevronMat.dispose();
     this.sparkMesh.geometry.dispose();
     (this.sparkMesh.material as THREE.Material).dispose();
+    this.puffPoints.geometry.dispose();
+    this.puffMat.dispose();
     this.dustPoints.geometry.dispose();
     (this.dustPoints.material as THREE.Material).dispose();
     this.dustTex.dispose();
@@ -1094,12 +1266,17 @@ export class PenFight3DScene {
     rig.root.rotation.set(0, -state.angle, 0);
     this.scene.add(rig.root);
 
+    const parsedHex = parseInt(accentColor.replace('#', ''), 16);
+    const accentColorHex = Number.isFinite(parsedHex) ? parsedHex : 0xfef3c7;
+
     return {
       slot,
       style: skin.style,
+      accentColorHex,
       body,
       rig,
       rollAngle: 0,
+      trailCooldown: 0,
       fellOff: false,
       fallProgress: 0,
       fallX: toWorldX(state.x),
@@ -1351,8 +1528,9 @@ export class PenFight3DScene {
     }
     this.applySphericalCameraPose(shakeX, shakeY);
 
-    // 2. Step 3D sparks, floating sunlight dust motes & impact shockwave ring
+    // 2. Step 3D sparks, glowing puff/trail particles, floating sunlight dust motes & impact shockwave ring
     this.updateSparks(dt);
+    this.updatePuffs(dt);
     this.updateAtmosphereAndShockwave(dt);
 
     // 3. Step deterministic Matter.js physics & turn resolution
@@ -1421,7 +1599,10 @@ export class PenFight3DScene {
 
           soundEngine.playKnockoutFall();
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.52);
-          this.spawnBurst3D(actor.fallX, 0.12, actor.fallZ, 22, 0xf59e0b);
+          this.spawnBurst3D(actor.fallX, 0.14, actor.fallZ, 18, 0xf59e0b);
+          this.spawnBurst3D(actor.fallX, 0.16, actor.fallZ, 10, actor.accentColorHex);
+          this.spawnPuffBurst3D(actor.fallX, 0.14, actor.fallZ, 8, 0xfef08a, 0.65, 0.72);
+          this.spawnShockwave(actor.fallX, actor.fallZ, 0.9);
         }
       }
     });
@@ -1515,6 +1696,16 @@ export class PenFight3DScene {
           if (!actor.bouncedFloor) {
             actor.bouncedFloor = true;
             soundEngine.playFloorBounce(actor.style);
+            this.spawnPuffBurst3D(
+              actor.fallX,
+              FLOOR_Y + 0.08,
+              actor.fallZ,
+              7,
+              0xe7d9c4,
+              0.52,
+              0.55
+            );
+            this.spawnBurst3D(actor.fallX, FLOOR_Y + 0.08, actor.fallZ, 7, 0xfef3c7);
             actor.fallVy = Math.abs(actor.fallVy) * 0.28;
             actor.fallVx *= 0.45;
             actor.fallVz *= 0.45;
@@ -1552,6 +1743,51 @@ export class PenFight3DScene {
           actor.body.velocity.x * -Math.sin(angle) + actor.body.velocity.y * Math.cos(angle);
         const perpWorldPerSec = perpSpeedPx * (60 / WORLD_SCALE);
         actor.rollAngle += (perpWorldPerSec / PEN_RADIUS_3D) * dt * 0.55;
+
+        // Tasteful desk-chalk glide & spin wake trail while sliding quickly
+        if (this.isResolving && this.settings.graphicsQuality !== 'low') {
+          const angSpeed = Math.abs(actor.body.angularVelocity);
+          if (linearSpeed > 4.0 || angSpeed > 0.14) {
+            actor.trailCooldown -= dt;
+            if (actor.trailCooldown <= 0) {
+              actor.trailCooldown = this.settings.graphicsQuality === 'high' ? 0.025 : 0.045;
+              const speedFactor = Math.min(1, linearSpeed / 16);
+              const vLen = linearSpeed || 1;
+              const backX = -actor.body.velocity.x / vLen;
+              const backZ = -actor.body.velocity.y / vLen;
+              const jx = (Math.random() - 0.5) * 0.14;
+              const jz = (Math.random() - 0.5) * 0.14;
+              this.spawnPuff(
+                wx + backX * 0.2 + jx,
+                0.06,
+                wz + backZ * 0.2 + jz,
+                backX * 0.4 + (Math.random() - 0.5) * 0.25,
+                0.24 + Math.random() * 0.28,
+                backZ * 0.4 + (Math.random() - 0.5) * 0.25,
+                0.22 + speedFactor * 0.18,
+                0.28 + speedFactor * 0.22,
+                0.76 + speedFactor * 0.46,
+                0.48 + speedFactor * 0.28,
+                linearSpeed > 7.5 && Math.random() < 0.45 ? actor.accentColorHex : 0xfff3d6
+              );
+              if (linearSpeed > 8.5 && Math.random() < 0.42) {
+                this.spawnDirectionalBurst3D(
+                  wx + backX * 0.22,
+                  PEN_RADIUS_3D * 0.8,
+                  wz + backZ * 0.22,
+                  backX,
+                  backZ,
+                  1,
+                  0xfef3c7,
+                  0.6,
+                  0.45 + speedFactor * 0.35
+                );
+              }
+            }
+          } else {
+            actor.trailCooldown = 0;
+          }
+        }
       }
 
       actor.rig.root.position.set(wx, 0, wz);
@@ -1737,13 +1973,38 @@ export class PenFight3DScene {
     });
   }
 
+  private resetVfxParticles(): void {
+    this.dummyPos.set(0, -10, 0);
+    this.dummyQuat.identity();
+    this.dummyScale.set(0, 0, 0);
+    this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
+    for (let i = 0; i < SPARK_COUNT; i++) {
+      this.sparks[i].active = false;
+      this.sparkMesh.setMatrixAt(i, this.dummyMatrix);
+    }
+    this.sparkMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < PUFF_COUNT; i++) {
+      this.puffs[i].active = false;
+      this.puffPositions[i * 3 + 1] = -10;
+      this.puffSizes[i] = 0;
+      this.puffAlphas[i] = 0;
+    }
+    (this.puffPoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.puffPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+    (this.puffPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    this.shockwaveLife = 0;
+    this.shockwaveRing.visible = false;
+  }
+
+  private getQualityBudget(count: number, minLow = 2): number {
+    if (this.settings.graphicsQuality === 'high') return count;
+    if (this.settings.graphicsQuality === 'balanced') return Math.max(2, Math.ceil(count * 0.6));
+    return Math.max(minLow, Math.ceil(count * 0.25));
+  }
+
   private spawnBurst3D(x: number, y: number, z: number, count: number, color: number): void {
-    const budget =
-      this.settings.graphicsQuality === 'high'
-        ? count
-        : this.settings.graphicsQuality === 'balanced'
-          ? Math.ceil(count * 0.6)
-          : Math.max(3, Math.ceil(count * 0.25));
+    const budget = this.getQualityBudget(count, 3);
     for (let i = 0; i < budget; i++) {
       const p = this.sparks[this.sparkCursor];
       this.sparkCursor = (this.sparkCursor + 1) % SPARK_COUNT;
@@ -1756,10 +2017,116 @@ export class PenFight3DScene {
       p.vx = Math.cos(ang) * horizSpd;
       p.vy = 1.6 + Math.random() * 2.8;
       p.vz = Math.sin(ang) * horizSpd;
+      p.rx = Math.random() * Math.PI * 2;
+      p.ry = Math.random() * Math.PI * 2;
+      p.rz = Math.random() * Math.PI * 2;
+      p.vrx = (Math.random() - 0.5) * 18;
+      p.vry = (Math.random() - 0.5) * 18;
+      p.vrz = (Math.random() - 0.5) * 18;
       p.life = 0;
       p.maxLife = 0.24 + Math.random() * 0.24;
       p.size = 0.55 + Math.random() * 0.85;
       p.color = color;
+    }
+  }
+
+  private spawnDirectionalBurst3D(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    count: number,
+    color: number,
+    spreadRad = 0.9,
+    speedScale = 1
+  ): void {
+    const budget = this.getQualityBudget(count, 2);
+    const baseAng = Math.atan2(dirZ, dirX);
+    for (let i = 0; i < budget; i++) {
+      const p = this.sparks[this.sparkCursor];
+      this.sparkCursor = (this.sparkCursor + 1) % SPARK_COUNT;
+      const ang = baseAng + (Math.random() - 0.5) * 2 * spreadRad;
+      const horizSpd = (1.3 + Math.random() * 2.9) * speedScale;
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.z = z;
+      p.vx = Math.cos(ang) * horizSpd;
+      p.vy = (1.2 + Math.random() * 2.1) * speedScale;
+      p.vz = Math.sin(ang) * horizSpd;
+      p.rx = Math.random() * Math.PI * 2;
+      p.ry = Math.random() * Math.PI * 2;
+      p.rz = Math.random() * Math.PI * 2;
+      p.vrx = (Math.random() - 0.5) * 20;
+      p.vry = (Math.random() - 0.5) * 20;
+      p.vrz = (Math.random() - 0.5) * 20;
+      p.life = 0;
+      p.maxLife = 0.2 + Math.random() * 0.2;
+      p.size = 0.48 + Math.random() * 0.72;
+      p.color = color;
+    }
+  }
+
+  private spawnPuff(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    maxLife: number,
+    startSize: number,
+    endSize: number,
+    peakAlpha: number,
+    colorHex: number
+  ): void {
+    const p = this.puffs[this.puffCursor];
+    this.puffCursor = (this.puffCursor + 1) % PUFF_COUNT;
+    this.scratchColor.setHex(colorHex);
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.life = 0;
+    p.maxLife = maxLife;
+    p.startSize = startSize;
+    p.endSize = endSize;
+    p.peakAlpha = peakAlpha;
+    p.r = this.scratchColor.r;
+    p.g = this.scratchColor.g;
+    p.b = this.scratchColor.b;
+  }
+
+  private spawnPuffBurst3D(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex: number,
+    sizeScale = 0.5,
+    alphaScale = 0.55
+  ): void {
+    const budget = this.getQualityBudget(count, 2);
+    for (let i = 0; i < budget; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.45 + Math.random() * 1.45;
+      this.spawnPuff(
+        x + (Math.random() - 0.5) * 0.16,
+        y + Math.random() * 0.06,
+        z + (Math.random() - 0.5) * 0.16,
+        Math.cos(ang) * spd,
+        0.35 + Math.random() * 0.65,
+        Math.sin(ang) * spd,
+        0.24 + Math.random() * 0.22,
+        0.35 * sizeScale,
+        (1.05 + Math.random() * 0.45) * sizeScale,
+        alphaScale * (0.75 + Math.random() * 0.25),
+        colorHex
+      );
     }
   }
 
@@ -1773,6 +2140,7 @@ export class PenFight3DScene {
       if (p.life >= p.maxLife) {
         p.active = false;
         this.dummyPos.set(0, -10, 0);
+        this.dummyQuat.identity();
         this.dummyScale.set(0, 0, 0);
         this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
         this.sparkMesh.setMatrixAt(i, this.dummyMatrix);
@@ -1783,6 +2151,9 @@ export class PenFight3DScene {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
+      p.rx += p.vrx * dt;
+      p.ry += p.vry * dt;
+      p.rz += p.vrz * dt;
       if (p.y < 0.03) {
         p.y = 0.03;
         p.vy = Math.abs(p.vy) * 0.35;
@@ -1791,7 +2162,9 @@ export class PenFight3DScene {
       const alpha = 1 - p.life / p.maxLife;
       const s = p.size * alpha;
       this.dummyPos.set(p.x, p.y, p.z);
-      this.dummyScale.set(s, s, s);
+      this.dummyEuler.set(p.rx, p.ry, p.rz);
+      this.dummyQuat.setFromEuler(this.dummyEuler);
+      this.dummyScale.set(s, s, s * 1.65);
       this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
       this.sparkMesh.setMatrixAt(i, this.dummyMatrix);
       this.sparkMesh.setColorAt(i, this.scratchColor.setHex(p.color));
@@ -1802,6 +2175,53 @@ export class PenFight3DScene {
       if (this.sparkMesh.instanceColor) {
         this.sparkMesh.instanceColor.needsUpdate = true;
       }
+    }
+  }
+
+  private updatePuffs(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < PUFF_COUNT; i++) {
+      const p = this.puffs[i];
+      if (!p.active) continue;
+      dirty = true;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        this.puffPositions[i * 3 + 1] = -10;
+        this.puffSizes[i] = 0;
+        this.puffAlphas[i] = 0;
+        continue;
+      }
+
+      const t = p.life / p.maxLife;
+      const drag = Math.max(0, 1 - dt * 3.8);
+      p.vx *= drag;
+      p.vz *= drag;
+      p.vy = p.vy * drag + dt * 0.25;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+
+      const i3 = i * 3;
+      this.puffPositions[i3] = p.x;
+      this.puffPositions[i3 + 1] = p.y;
+      this.puffPositions[i3 + 2] = p.z;
+      this.puffColors[i3] = p.r;
+      this.puffColors[i3 + 1] = p.g;
+      this.puffColors[i3 + 2] = p.b;
+
+      const eased = 1 - (1 - t) * (1 - t);
+      this.puffSizes[i] = p.startSize + (p.endSize - p.startSize) * eased;
+      // Smooth quick fade-in (first 18%) then soft dissipate
+      const envelope = t < 0.18 ? t / 0.18 : 1 - (t - 0.18) / 0.82;
+      this.puffAlphas[i] = p.peakAlpha * envelope * envelope;
+    }
+
+    if (dirty) {
+      (this.puffPoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.puffPoints.geometry.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+      (this.puffPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.puffPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
     }
   }
 

@@ -67,6 +67,44 @@ export function subscribeAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
+const INVALID_AUTH_CODES = new Set([
+  'auth/user-not-found',
+  'auth/user-disabled',
+  'auth/user-token-expired',
+  'auth/invalid-user-token',
+  'auth/user-mismatch',
+]);
+
+export function isInvalidAuthError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code ?? '';
+  return INVALID_AUTH_CODES.has(code);
+}
+
+/**
+ * Verifies against Firebase Auth backend that the cached current user still exists and isn't disabled.
+ * If the account was deleted in Firebase Console, signs out immediately so stale sessions cannot
+ * re-create /users or /leaderboard documents.
+ */
+export async function verifyActiveAuthUser(user: User | null): Promise<boolean> {
+  if (!user || !auth) return false;
+  try {
+    await user.reload();
+    await user.getIdToken(true);
+    return Boolean(auth.currentUser);
+  } catch (err) {
+    if (isInvalidAuthError(err)) {
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore signOut failure
+      }
+      return false;
+    }
+    // Transient network/offline errors shouldn't unexpectedly log out an active offline user
+    return true;
+  }
+}
+
 export async function completePendingRedirectSignIn(): Promise<void> {
   if (!auth) return;
   try {

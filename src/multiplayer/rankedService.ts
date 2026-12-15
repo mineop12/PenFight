@@ -36,7 +36,12 @@ import type {
   RoomState,
 } from '../game/types';
 import { PEN_CATALOG } from '../game/pens';
-import { createPrivateRoom, joinPrivateRoom, leaveOnlineRoom } from './roomService';
+import {
+  createPrivateRoom,
+  joinPrivateRoom,
+  leaveOnlineRoom,
+  verifyActiveAuthUser,
+} from './roomService';
 
 const VALID_PEN_IDS = new Set<string>(PEN_CATALOG.map((p) => p.id));
 
@@ -63,6 +68,8 @@ export async function ensureLeaderboardEntry(
   profile: PlayerProfileData
 ): Promise<LeaderboardEntry | null> {
   if (!db || !auth?.currentUser) return null;
+  const isActive = await verifyActiveAuthUser(auth.currentUser);
+  if (!isActive || !auth.currentUser) return null;
   const uid = auth.currentUser.uid;
   const ref = doc(db, 'leaderboard', uid);
   const path = `leaderboard/${uid}`;
@@ -178,7 +185,16 @@ export async function fetchGlobalLeaderboard(limitCount = 50): Promise<Leaderboa
       limit(limitCount)
     );
     const snap = await getDocs(q);
-    const entries = snap.docs.map((d) => d.data() as LeaderboardEntry);
+    const entries = snap.docs
+      .map((d) => d.data() as LeaderboardEntry)
+      .filter(
+        (entry) =>
+          Boolean(entry) &&
+          entry.isPublic !== false &&
+          typeof entry.uid === 'string' &&
+          typeof entry.displayName === 'string' &&
+          entry.displayName.trim().length > 0
+      );
     return entries.sort(
       (a, b) =>
         b.rankXp - a.rankXp ||
@@ -213,24 +229,39 @@ export async function fetchFriendsLeaderboard(
   if (!db || !auth?.currentUser || auth.currentUser.uid !== myUid) {
     return { entries: myEntry ? [myEntry] : [], friendIds: [] };
   }
-  const friendIds = await fetchFriendIds(myUid);
+  const [friendIds, freshMySnap] = await Promise.all([
+    fetchFriendIds(myUid),
+    getDoc(doc(db, 'leaderboard', myUid)).catch(() => null),
+  ]);
+  const validFriendIds: string[] = [];
   const fetched = await Promise.all(
     friendIds.map(async (fid) => {
       try {
         const snap = await getDoc(doc(db!, 'leaderboard', fid));
-        return snap.exists() ? (snap.data() as LeaderboardEntry) : null;
+        if (!snap.exists()) {
+          // Prune dangling friend pointer whose leaderboard entry was deleted
+          void deleteDoc(doc(db!, 'users', myUid, 'friends', fid)).catch(() => {});
+          return null;
+        }
+        validFriendIds.push(fid);
+        return snap.data() as LeaderboardEntry;
       } catch {
+        validFriendIds.push(fid);
         return null;
       }
     })
   );
 
   const map = new Map<string, LeaderboardEntry>();
-  if (myEntry) {
+  const resolvedMyEntry =
+    freshMySnap && freshMySnap.exists() ? (freshMySnap.data() as LeaderboardEntry) : null;
+  if (resolvedMyEntry && resolvedMyEntry.isPublic !== false) {
+    map.set(resolvedMyEntry.uid, resolvedMyEntry);
+  } else if (freshMySnap === null && myEntry && myEntry.isPublic !== false) {
     map.set(myEntry.uid, myEntry);
   }
   for (const item of fetched) {
-    if (item) map.set(item.uid, item);
+    if (item && item.isPublic !== false) map.set(item.uid, item);
   }
 
   const entries = Array.from(map.values()).sort(
@@ -239,7 +270,7 @@ export async function fetchFriendsLeaderboard(
       b.rankedWins - a.rankedWins ||
       b.rankedKnockouts - a.rankedKnockouts
   );
-  return { entries, friendIds };
+  return { entries, friendIds: validFriendIds };
 }
 
 export async function addFriendByUid(myUid: string, rawFriendUid: string): Promise<LeaderboardEntry> {

@@ -55,6 +55,7 @@ import {
   subscribeAuth,
   subscribeToRoom,
   updateParticipantReady,
+  verifyActiveAuthUser,
   voteOnlineRematch,
 } from './multiplayer/roomService';
 import {
@@ -70,6 +71,8 @@ import {
   type RankedSettlementOutcome,
 } from './multiplayer/rankedService';
 import {
+  clearLocalProfile,
+  createDefaultProfile,
   loadLocalProfile,
   loadLocalSettings,
   saveLocalProfile,
@@ -163,14 +166,31 @@ export default function App() {
   // Subscribe to Firebase Auth & complete any mobile redirect sign-in
   useEffect(() => {
     void completePendingRedirectSignIn();
+    let authEventSeq = 0;
     const unsub = subscribeAuth((user) => {
-      setAuthUser(user);
-      setAuthLoading(false);
+      const seq = ++authEventSeq;
       if (user) {
         void (async () => {
+          const isValid = await verifyActiveAuthUser(user);
+          if (seq !== authEventSeq) return;
+          if (!isValid) {
+            clearLocalProfile();
+            setProfile(createDefaultProfile());
+            setAuthUser(null);
+            setAuthLoading(false);
+            setLeaderboardEntry(null);
+            setGlobalRankPosition(null);
+            setFriendIds([]);
+            return;
+          }
+
+          setAuthUser(user);
+          setAuthLoading(false);
+
           let syncedProfile = profileRef.current;
           try {
             const cloud = await loadCloudProfile(user.uid);
+            if (seq !== authEventSeq) return;
             if (cloud) {
               const merged: PlayerProfileData = {
                 ...profileRef.current,
@@ -210,6 +230,7 @@ export default function App() {
           // Sync server-authoritative Competitive Rank from /leaderboard/{uid}
           try {
             const entry = await ensureLeaderboardEntry(syncedProfile);
+            if (seq !== authEventSeq) return;
             if (entry) {
               setLeaderboardEntry(entry);
               setProfile((prev) => {
@@ -228,6 +249,7 @@ export default function App() {
                 fetchPlayerLeaderboardPosition(entry.rankXp),
                 fetchFriendIds(user.uid).catch(() => []),
               ]);
+              if (seq !== authEventSeq) return;
               setGlobalRankPosition(pos);
               setFriendIds(fIds);
             }
@@ -236,9 +258,17 @@ export default function App() {
           }
         })();
       } else {
+        setAuthUser(null);
+        setAuthLoading(false);
         setLeaderboardEntry(null);
         setGlobalRankPosition(null);
         setFriendIds([]);
+        setProfile((prev) => {
+          if (prev.uid === 'local_player') return prev;
+          const reset = createDefaultProfile();
+          clearLocalProfile();
+          return reset;
+        });
         if (matchmakingHandleRef.current) {
           void matchmakingHandleRef.current.cancel();
           matchmakingHandleRef.current = null;

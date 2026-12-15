@@ -19,6 +19,7 @@ import {
   fetchGlobalLeaderboard,
   removeFriendByUid,
 } from '../multiplayer/rankedService';
+import { verifyActiveAuthUser } from '../multiplayer/roomService';
 import { RankBadge, RankEmblemSvg, RankProgressCard } from './RankBadge';
 
 interface Props {
@@ -58,6 +59,13 @@ export function LeaderboardModal({
     setLoading(true);
     setErrorMsg(null);
     try {
+      const stillActive = await verifyActiveAuthUser(user);
+      if (!stillActive) {
+        setGlobalEntries([]);
+        setFriendEntries([]);
+        setFriendIds([]);
+        return;
+      }
       const [gList, fData] = await Promise.all([
         fetchGlobalLeaderboard(50),
         fetchFriendsLeaderboard(user.uid, myEntry),

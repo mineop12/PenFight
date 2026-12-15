@@ -72,6 +72,14 @@ export function saveLocalProfile(profile: PlayerProfileData): void {
   }
 }
 
+export function clearLocalProfile(): void {
+  try {
+    window.localStorage.removeItem(PROFILE_KEY);
+  } catch {
+    // ignore restricted storage errors
+  }
+}
+
 export function loadLocalSettings(): SettingsState {
   try {
     const raw = window.localStorage.getItem(SETTINGS_KEY);
