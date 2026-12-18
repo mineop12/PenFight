@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Check, ChevronDown, Pause, RotateCw, Volume2, VolumeX, WifiOff, X } from 'lucide-react';
+import { Camera, Check, ChevronDown, Clock, Pause, RotateCw, Volume2, VolumeX, WifiOff, X } from 'lucide-react';
 import {
   PenFight3DScene,
   type AimReadoutState,
@@ -11,6 +11,7 @@ import {
   CAMERA_ANGLE_OPTIONS,
   QUICK_EMOJIS,
   type GameMode,
+  type KoCallout,
   type MatchFormat,
   type PlayerSlot,
   type SettingsState,
@@ -26,6 +27,10 @@ interface Props {
   mode: GameMode;
   format: MatchFormat;
   roomCode?: string;
+  stageName?: string;
+  penClassesEnabled?: boolean;
+  shotClockSeconds?: number | null;
+  shotClockNotice?: string | null;
   p1Name: string;
   p2Name: string;
   p1Color: string;
@@ -37,7 +42,7 @@ interface Props {
   phase: 'aiming' | 'resolving' | 'round_over' | 'match_over';
   paused: boolean;
   settings: SettingsState;
-  roundBanner: string | null;
+  koCallout: KoCallout | null;
   opponentDisconnected?: boolean;
   emojiBubble: ActiveEmojiBubble | null;
   initialRoundConfig: RoundLoadConfig;
@@ -53,6 +58,10 @@ export function GameArena({
   mode,
   format,
   roomCode,
+  stageName,
+  penClassesEnabled = false,
+  shotClockSeconds = null,
+  shotClockNotice = null,
   p1Name,
   p2Name,
   p1Color,
@@ -64,7 +73,7 @@ export function GameArena({
   phase,
   paused,
   settings,
-  roundBanner,
+  koCallout,
   opponentDisconnected = false,
   emojiBubble,
   initialRoundConfig,
@@ -413,15 +422,34 @@ export function GameArena({
 
           {/* Center Wooden Turn Plaque (Row 2 centered on mobile portrait, center column on landscape/PC) */}
           <div className="mx-auto sm:mx-0 sm:order-2 bg-[#2c1d12] border border-[#6e4c2e] rounded-xl px-3.5 sm:px-5 py-1 sm:py-2 shadow-lg text-center text-[#fef9ef] max-w-full sm:max-w-md">
-            <div className="text-[10px] sm:text-[11px] font-medium text-[#e6d2b5] whitespace-nowrap">
+            <div className="text-[10px] sm:text-[11px] font-medium text-[#e6d2b5] whitespace-nowrap truncate">
               Round {roundNumber} · {formatShort}
+              {stageName && stageName !== 'Classic Clean Desk' ? ` · ${stageName}` : ''}
+              {penClassesEnabled ? ' · Classes' : ''}
               {roomCode ? ` · Room ${roomCode}` : ''}
             </div>
-            <div
-              data-testid="turn-indicator"
-              className="text-xs sm:text-sm font-bold text-[#fef08a] mt-0.5 whitespace-nowrap truncate"
-            >
-              {turnStatusText}
+            <div className="mt-0.5 flex items-center justify-center gap-2">
+              <div
+                data-testid="turn-indicator"
+                className="text-xs sm:text-sm font-bold text-[#fef08a] whitespace-nowrap truncate"
+              >
+                {turnStatusText}
+              </div>
+              {shotClockSeconds !== null && phase === 'aiming' && (
+                <span
+                  data-testid="ranked-shot-clock"
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-mono-code text-[11px] sm:text-xs font-bold tabular-nums shrink-0 border ${
+                    shotClockSeconds <= 5
+                      ? 'bg-[#7f1d1d] border-[#f87171] text-[#fee2e2] animate-pulse'
+                      : shotClockSeconds <= 9
+                      ? 'bg-[#78350f] border-[#fbbf24] text-[#fef3c7]'
+                      : 'bg-[#3d291a] border-[#8c6239] text-[#fef08a]'
+                  }`}
+                >
+                  <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{shotClockSeconds}s</span>
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -434,11 +462,45 @@ export function GameArena({
           </div>
         )}
 
-        {/* Knockout Round Ribbon */}
-        {roundBanner && (
-          <div className="mx-auto bg-[#fbf8f1] border-2 border-[#dc2626] text-[#1f1a16] px-6 py-3 rounded-xl shadow-2xl text-center">
-            <span className="font-hand text-3xl sm:text-4xl font-bold text-[#dc2626] block leading-none">
-              {roundBanner}
+        {/* Ranked Shot Clock Auto-Nudge Toast */}
+        {shotClockNotice && !koCallout && (
+          <div
+            data-testid="shot-clock-notice"
+            className="mx-auto bg-[#7c2d12] border border-[#fdba74] text-[#fff7ed] px-4 py-1.5 rounded-xl text-xs font-bold shadow-lg"
+          >
+            {shotClockNotice}
+          </div>
+        )}
+
+        {/* Knockout Style Callout Banner */}
+        {koCallout && (
+          <div
+            data-testid="ko-callout-banner"
+            className={`mx-auto bg-[#fbf8f1] border-2 px-6 py-3 rounded-xl shadow-2xl text-center ${
+              koCallout.tone === 'crimson'
+                ? 'border-[#dc2626]'
+                : koCallout.tone === 'sky'
+                ? 'border-[#0284c7]'
+                : koCallout.tone === 'emerald'
+                ? 'border-[#059669]'
+                : 'border-[#d97706]'
+            }`}
+          >
+            <span
+              className={`font-hand text-3xl sm:text-5xl font-bold block leading-none tracking-wide ${
+                koCallout.tone === 'crimson'
+                  ? 'text-[#dc2626]'
+                  : koCallout.tone === 'sky'
+                  ? 'text-[#0369a1]'
+                  : koCallout.tone === 'emerald'
+                  ? 'text-[#047857]'
+                  : 'text-[#b45309]'
+              }`}
+            >
+              {koCallout.headline}
+            </span>
+            <span className="block text-xs sm:text-sm font-bold text-[#4a3e33] mt-1">
+              {koCallout.subtitle}
             </span>
           </div>
         )}

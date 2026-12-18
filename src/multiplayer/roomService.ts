@@ -43,8 +43,10 @@ import {
   validateOnlineTurnMove,
 } from '../game/rules';
 import { computeUnlockedPens, DEFAULT_CUSTOM_COLORS, PEN_CATALOG } from '../game/pens';
+import { encodeFriendlyRoomConfig } from '../game/stages';
 import type {
   FlickImpulse,
+  FriendlyMatchConfig,
   MatchFormat,
   MatchStats,
   ParticipantProfile,
@@ -319,7 +321,8 @@ export async function saveCloudProfile(profile: PlayerProfileData): Promise<void
 export async function createPrivateRoom(
   profile: PlayerProfileData,
   format: MatchFormat,
-  isRanked = false
+  isRanked = false,
+  friendlyConfig?: FriendlyMatchConfig
 ): Promise<RoomState> {
   const user = auth?.currentUser;
   if (!user) throw new Error('Sign in before creating a room.');
@@ -332,6 +335,16 @@ export async function createPrivateRoom(
   const hostProfile = toParticipant(profile, user.uid, true);
   const safeFormat: MatchFormat = format === 'bo6' ? 'bo6' : 'bo6';
   const targetWins = getTargetWinsForFormat(safeFormat);
+  const encodedFriendlyReaction =
+    !isRanked &&
+    friendlyConfig &&
+    (friendlyConfig.stageId !== 'classic' || friendlyConfig.penClassesEnabled)
+      ? {
+          by: 'p1' as const,
+          emoji: encodeFriendlyRoomConfig(friendlyConfig),
+          seq: 1,
+        }
+      : null;
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const roomCode = generateRoomCode();
@@ -353,7 +366,7 @@ export async function createPrivateRoom(
       guestProfile: null,
       penStates: initialPens,
       lastShot: null,
-      lastReaction: null,
+      lastReaction: encodedFriendlyReaction,
       winner: null,
       rematchVotes: { p1: false, p2: false },
       stats: { totalShots: 0, collisions: 0, hardestFlick: 0 },

@@ -1,5 +1,6 @@
 import { Check, Lock, X } from 'lucide-react';
 import { CUSTOM_COLOR_SWATCHES, getPenById, PEN_CATALOG } from '../game/pens';
+import { getPenClassForPen } from '../game/stages';
 import { PenPreviewSvg } from './PenPreviewSvg';
 import type { CustomPenColors, PenId, PlayerProfileData } from '../game/types';
 
@@ -32,7 +33,7 @@ export function PenCollectionModal({
               Pen Collection
             </h2>
             <p className="text-xs sm:text-sm text-[#5a4d41] mt-0.5">
-              All pens share identical balanced mass &amp; friction for fair desk battles · {profile.unlockedPens.length}/{PEN_CATALOG.length} unlocked
+              Ranked always uses equal physics · Toggle <strong>Pen Classes</strong> in Friendly &amp; Practice to activate class stats · {profile.unlockedPens.length}/{PEN_CATALOG.length} unlocked
             </p>
           </div>
           <button
@@ -51,6 +52,7 @@ export function PenCollectionModal({
             const unlocked = profile.unlockedPens.includes(basePen.id);
             const selected = profile.selectedPenId === basePen.id;
             const skin = getPenById(basePen.id, profile.customPenColors);
+            const penClass = getPenClassForPen(basePen.id);
 
             return (
               <div
@@ -79,6 +81,16 @@ export function PenCollectionModal({
                     accentColor={profile.profileColor}
                     className="w-48 h-10"
                   />
+                </div>
+
+                {/* Friendly Class Stat Preview */}
+                <div className="px-2.5 py-1.5 rounded-lg bg-[#f3ecdc]/80 border border-[#e2d7c1] flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-[#1e3a8a] shrink-0">{penClass.label}</span>
+                  <div className="flex items-center gap-2.5 text-[10px] font-semibold text-[#5a4d41] tabular-nums">
+                    <span>WT {penClass.bars.weight}/5</span>
+                    <span>SPD {penClass.bars.speed}/5</span>
+                    <span>SPIN {penClass.bars.spin}/5</span>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">

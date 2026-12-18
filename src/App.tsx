@@ -20,13 +20,26 @@ import {
   resolveTurnOutcome,
   shouldCommitOnlineTurnSettlement,
 } from './game/rules';
+import {
+  computeKoCallout,
+  computeTimeoutNudgeImpulse,
+  decodeFriendlyRoomConfig,
+  DEFAULT_FRIENDLY_CONFIG,
+  getDeskStageById,
+  isConfigReactionTag,
+  isValidDeskStageId,
+  RANKED_TURN_SHOT_CLOCK_SECONDS,
+} from './game/stages';
 import { soundEngine } from './game/sound';
 import type { PenFight3DScene, RoundLoadConfig, SceneCallbacks } from './game/PenFight3DScene';
 import type {
   CustomPenColors,
+  DeskStageId,
   FlickImpulse,
+  FriendlyMatchConfig,
   GameMode,
   GameShellState,
+  KoCallout,
   LeaderboardEntry,
   MatchFormat,
   MatchStats,
@@ -83,6 +96,8 @@ interface LocalMatchState {
   mode: 'practice' | 'local';
   format: MatchFormat;
   targetWins: number;
+  stageId: DeskStageId;
+  penClassesEnabled: boolean;
   scores: { p1: number; p2: number };
   roundNumber: number;
   activeTurn: PlayerSlot;
@@ -99,6 +114,9 @@ export default function App() {
   const [settings, setSettings] = useState<SettingsState>(() => loadLocalSettings());
   const selectedFormat: MatchFormat = 'bo6';
   const [shellState, setShellState] = useState<GameShellState>('title');
+  const [friendlyConfig, setFriendlyConfig] = useState<FriendlyMatchConfig>(DEFAULT_FRIENDLY_CONFIG);
+  const [onlineFriendlyConfig, setOnlineFriendlyConfig] =
+    useState<FriendlyMatchConfig>(DEFAULT_FRIENDLY_CONFIG);
 
   // Modals
   const [showCollection, setShowCollection] = useState(false);
@@ -120,11 +138,13 @@ export default function App() {
   const [onlineRoom, setOnlineRoom] = useState<RoomState | null>(null);
   const [onlineSlot, setOnlineSlot] = useState<PlayerSlot>('p1');
   const [opponentDisconnected, setOpponentDisconnected] = useState(false);
+  const [shotClockSeconds, setShotClockSeconds] = useState<number | null>(null);
+  const [shotClockNotice, setShotClockNotice] = useState<string | null>(null);
 
   // Offline Match state (Practice vs CPU or Local 2P)
   const [localMatch, setLocalMatch] = useState<LocalMatchState | null>(null);
   const [matchSessionKey, setMatchSessionKey] = useState(0);
-  const [roundBanner, setRoundBanner] = useState<string | null>(null);
+  const [koCallout, setKoCallout] = useState<KoCallout | null>(null);
   const [emojiBubble, setEmojiBubble] = useState<ActiveEmojiBubble | null>(null);
 
   // Three.js 3D arena imperative refs
@@ -139,6 +159,7 @@ export default function App() {
     promise: Promise<boolean>;
   } | null>(null);
   const lastSeenReactionSeqRef = useRef<number>(0);
+  const shotClockFiredKeyRef = useRef<string>('');
   const matchmakingHandleRef = useRef<RankedMatchmakingHandle | null>(null);
   const settledClaimKeyRef = useRef<string>('');
   const autoStartedRankedRoomRef = useRef<string>('');
@@ -146,11 +167,13 @@ export default function App() {
   const localMatchRef = useRef<LocalMatchState | null>(null);
   const profileRef = useRef<PlayerProfileData>(profile);
   const shellStateRef = useRef<GameShellState>(shellState);
+  const friendlyConfigRef = useRef<FriendlyMatchConfig>(friendlyConfig);
 
   onlineRoomRef.current = onlineRoom;
   localMatchRef.current = localMatch;
   profileRef.current = profile;
   shellStateRef.current = shellState;
+  friendlyConfigRef.current = friendlyConfig;
 
   // Mirror state machine to document.body.dataset.state
   useEffect(() => {
@@ -332,18 +355,27 @@ export default function App() {
 
   // Start offline match (Practice vs CPU or Local 2-Player)
   const startOfflineMatch = useCallback(
-    (mode: 'practice' | 'local', format: MatchFormat = selectedFormat) => {
+    (
+      mode: 'practice' | 'local',
+      format: MatchFormat = selectedFormat,
+      overrideConfig?: FriendlyMatchConfig
+    ) => {
       soundEngine.startAmbience();
       const targetWins = getTargetWinsForFormat(format);
+      const cfg = overrideConfig ?? friendlyConfigRef.current;
       const p2PenId: PenId =
         profileRef.current.selectedPenId === 'red_ballpoint' ? 'classic_blue' : 'red_ballpoint';
 
       setOnlineRoom(null);
-      setRoundBanner(null);
+      setKoCallout(null);
+      setShotClockSeconds(null);
+      setShotClockNotice(null);
       setLocalMatch({
         mode,
         format,
         targetWins,
+        stageId: cfg.stageId,
+        penClassesEnabled: cfg.penClassesEnabled,
         scores: { p1: 0, p2: 0 },
         roundNumber: 1,
         activeTurn: 'p1',
@@ -360,10 +392,21 @@ export default function App() {
     [selectedFormat]
   );
 
-  // Handle query params on boot (?autostart=1 or ?room=XXXXXX) & preserve room across mobile OAuth redirect
+  // Handle query params on boot (?autostart=1, ?stage=..., ?classes=1, or ?room=XXXXXX) & preserve room across mobile OAuth redirect
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart');
+    const urlStageParam = params.get('stage');
+    const urlClassesParam = params.get('classes');
+    const parsedUrlConfig: FriendlyMatchConfig = {
+      stageId: isValidDeskStageId(urlStageParam) ? urlStageParam : 'classic',
+      penClassesEnabled: urlClassesParam === '1' || urlClassesParam === 'true',
+    };
+    if (isValidDeskStageId(urlStageParam) || urlClassesParam === '1' || urlClassesParam === 'true') {
+      setFriendlyConfig(parsedUrlConfig);
+      setOnlineFriendlyConfig(parsedUrlConfig);
+    }
+
     const urlRoomParam = params.get('room')?.toUpperCase().trim() ?? '';
     let storedRoom = '';
     try {
@@ -385,7 +428,7 @@ export default function App() {
     }
 
     if (autostart === '1') {
-      startOfflineMatch('practice', 'bo6');
+      startOfflineMatch('practice', 'bo6', parsedUrlConfig);
     }
   }, [startOfflineMatch]);
 
@@ -423,7 +466,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedFormat, showCollection, showLeaderboard, showSettings, startOfflineMatch]);
 
-  // CPU turn automation for Practice mode
+  // CPU turn automation for Practice mode (obstacle-aware on themed desk stages)
   useEffect(() => {
     if (shellState !== 'playing' || !localMatch) return;
     if (localMatch.mode !== 'practice') return;
@@ -435,7 +478,8 @@ export default function App() {
       if (!scene || !cur || cur.phase !== 'aiming' || cur.activeTurn !== 'p2') return;
 
       const states = scene.getCurrentPenStates();
-      const impulse = computeCpuShot(states.p2, states.p1);
+      const stageObstacles = getDeskStageById(cur.stageId).obstacles;
+      const impulse = computeCpuShot(states.p2, states.p1, Math.random, stageObstacles);
       setLocalMatch((prev) =>
         prev
           ? {
@@ -454,6 +498,58 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [localMatch, shellState]);
+
+  // Competitive Ranked 20-second turn shot clock to prevent stalling
+  const rankedClockTurnKey =
+    shellState === 'playing' &&
+    onlineRoom &&
+    onlineRoom.isRanked &&
+    onlineRoom.status === 'playing' &&
+    onlineRoom.phase === 'aiming'
+      ? `${onlineRoom.roomCode}_m${onlineRoom.matchNumber || 1}_r${onlineRoom.roundNumber}_s${onlineRoom.turnSeq}_${onlineRoom.turn}`
+      : null;
+
+  useEffect(() => {
+    if (!rankedClockTurnKey) {
+      setShotClockSeconds(null);
+      return;
+    }
+
+    let remaining = RANKED_TURN_SHOT_CLOCK_SECONDS;
+    setShotClockSeconds(remaining);
+
+    const interval = window.setInterval(() => {
+      remaining -= 1;
+      const clamped = Math.max(0, remaining);
+      setShotClockSeconds(clamped);
+
+      const curRoom = onlineRoomRef.current;
+      if (!curRoom || curRoom.status !== 'playing' || curRoom.phase !== 'aiming') return;
+      const isLocalActive = curRoom.turn === onlineSlot;
+
+      if (isLocalActive && clamped > 0 && clamped <= 5) {
+        soundEngine.playShotClockTick(clamped <= 3);
+      }
+
+      if (remaining === 0 && isLocalActive && shotClockFiredKeyRef.current !== rankedClockTurnKey) {
+        shotClockFiredKeyRef.current = rankedClockTurnKey;
+        const scene = sceneRef.current;
+        const states = scene ? scene.getCurrentPenStates() : curRoom.penStates;
+        const activePen = onlineSlot === 'p1' ? states.p1 : states.p2;
+        const opponentPen = onlineSlot === 'p1' ? states.p2 : states.p1;
+        const nudge = computeTimeoutNudgeImpulse(activePen, opponentPen);
+        setShotClockNotice('Shot clock expired — Auto-nudge!');
+        window.setTimeout(() => setShotClockNotice(null), 2200);
+        sceneCallbacksRef.current.onLocalFlick(onlineSlot, nudge);
+      } else if (remaining === -6 && !isLocalActive) {
+        setShotClockNotice('Opponent shot clock expired — waiting for sync…');
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [onlineSlot, rankedClockTurnKey]);
 
   // Real-time subscription to active Firebase Online Room
   const activeRoomCode = onlineRoom?.roomCode ?? null;
@@ -481,10 +577,22 @@ export default function App() {
           setOpponentDisconnected(false);
         }
 
-        // Reaction popups
+        // Sync Friendly room stage & pen class preset (Ranked ALWAYS stays Classic + Equal)
+        if (room.isRanked) {
+          setOnlineFriendlyConfig(DEFAULT_FRIENDLY_CONFIG);
+        } else if (room.lastReaction && isConfigReactionTag(room.lastReaction.emoji)) {
+          const decoded = decodeFriendlyRoomConfig(room.lastReaction.emoji);
+          if (decoded) {
+            setOnlineFriendlyConfig(decoded);
+          }
+        }
+
+        // Reaction popups (skip reserved Friendly config sync tags)
         if (room.lastReaction && room.lastReaction.seq > lastSeenReactionSeqRef.current) {
           lastSeenReactionSeqRef.current = room.lastReaction.seq;
-          showFloatingEmoji(room.lastReaction.by, room.lastReaction.emoji);
+          if (!isConfigReactionTag(room.lastReaction.emoji)) {
+            showFloatingEmoji(room.lastReaction.by, room.lastReaction.emoji);
+          }
         }
 
         // State transitions driven by real-time cloud room
@@ -533,7 +641,8 @@ export default function App() {
             lastSyncedAimKeyRef.current = '';
             onlineActionLockedRef.current = false;
             pendingOnlineShotRef.current = null;
-            setRoundBanner(null);
+            setKoCallout(null);
+            setShotClockNotice(null);
           }
 
           const scene = sceneRef.current;
@@ -748,7 +857,9 @@ export default function App() {
       p1Off,
       p2Off,
       collisionsThisTurn,
+      obstacleHitsThisTurn,
       hardestFlickPower,
+      shotAbsSpin,
       shotSlot,
       shotSeq,
     }) => {
@@ -804,12 +915,19 @@ export default function App() {
               outcome.roundWinner === 'p1'
                 ? room.hostProfile.displayName
                 : room.guestProfile?.displayName || 'Player 2';
-            setRoundBanner(
-              outcome.knockedOut === 'both'
-                ? `DOUBLE KO! ${winnerLabel} scores!`
-                : `KNOCKOUT! ${winnerLabel} scores!`
-            );
-            window.setTimeout(() => setRoundBanner(null), 1600);
+            const callout = computeKoCallout({
+              knockedOut: outcome.knockedOut,
+              activeTurn: room.turn,
+              roundWinner: outcome.roundWinner,
+              winnerName: winnerLabel,
+              collisionsThisTurn,
+              obstacleHitsThisTurn,
+              hardestFlickPower,
+              absSpin: shotAbsSpin,
+              isMatchPoint: Boolean(outcome.matchWinner),
+            });
+            setKoCallout(callout);
+            window.setTimeout(() => setKoCallout(null), 1750);
           }
 
           const nextPhase: RoundPhase = outcome.matchWinner
@@ -841,7 +959,7 @@ export default function App() {
                 ) {
                   void advanceOnlineNextRound(latest);
                 }
-              }, 1500);
+              }, 1650);
             }
           } catch (err) {
             console.error('Online turn commit failed:', err);
@@ -882,11 +1000,18 @@ export default function App() {
       if (outcome.roundWinner) {
         const winnerName =
           outcome.roundWinner === 'p1' ? profileRef.current.displayName : match.p2Name;
-        setRoundBanner(
-          outcome.knockedOut === 'both'
-            ? `DOUBLE KO! ${winnerName} scores!`
-            : `KNOCKOUT! ${winnerName} scores!`
-        );
+        const callout = computeKoCallout({
+          knockedOut: outcome.knockedOut,
+          activeTurn: match.activeTurn,
+          roundWinner: outcome.roundWinner,
+          winnerName,
+          collisionsThisTurn,
+          obstacleHitsThisTurn,
+          hardestFlickPower,
+          absSpin: shotAbsSpin,
+          isMatchPoint: Boolean(outcome.matchWinner),
+        });
+        setKoCallout(callout);
       }
 
       if (outcome.matchWinner) {
@@ -908,11 +1033,11 @@ export default function App() {
         }));
 
         window.setTimeout(() => {
-          setRoundBanner(null);
+          setKoCallout(null);
           if (localWon) soundEngine.playVictoryBell();
           else soundEngine.playDefeatSting();
           setShellState('gameover');
-        }, 700);
+        }, 900);
         return;
       }
 
@@ -927,7 +1052,7 @@ export default function App() {
         });
 
         window.setTimeout(() => {
-          setRoundBanner(null);
+          setKoCallout(null);
           const fresh = getInitialPenStates();
           const cur = localMatchRef.current;
           if (!cur) return;
@@ -945,8 +1070,10 @@ export default function App() {
             activeTurn: outcome.nextTurn,
             canLocalControlP1: true,
             canLocalControlP2: cur.mode === 'local',
+            stageId: cur.stageId,
+            penClassesEnabled: cur.penClassesEnabled,
           });
-        }, 1500);
+        }, 1650);
         return;
       }
 
@@ -1030,8 +1157,10 @@ export default function App() {
     setLobbyBusy(true);
     setLobbyError(null);
     try {
-      // Private friend rooms are always Friendly (isRanked: false)
-      const room = await createPrivateRoom(profile, selectedFormat, false);
+      // Private friend rooms are always Friendly (isRanked: false) and carry host stage/pen-class selection
+      const hostFriendlyCfg = friendlyConfigRef.current;
+      const room = await createPrivateRoom(profile, selectedFormat, false, hostFriendlyCfg);
+      setOnlineFriendlyConfig(hostFriendlyCfg);
       setRankedSettlement(null);
       setOnlineSlot('p1');
       setOnlineRoom(room);
@@ -1054,6 +1183,12 @@ export default function App() {
         window.sessionStorage.removeItem('penfight_pending_room');
       } catch {
         // ignore
+      }
+      if (room.isRanked) {
+        setOnlineFriendlyConfig(DEFAULT_FRIENDLY_CONFIG);
+      } else if (room.lastReaction && isConfigReactionTag(room.lastReaction.emoji)) {
+        const decoded = decodeFriendlyRoomConfig(room.lastReaction.emoji);
+        setOnlineFriendlyConfig(decoded ?? DEFAULT_FRIENDLY_CONFIG);
       }
       setRankedSettlement(null);
       setOnlineSlot(slot);
@@ -1088,7 +1223,7 @@ export default function App() {
     }
   };
 
-  // Initial Phaser Round Config derived for current active match session
+  // Initial Three.js Round Config derived for current active match session
   const activeArenaData = useMemo(() => {
     if (onlineRoom && (shellState === 'playing' || shellState === 'paused' || shellState === 'gameover')) {
       const p1Skin = getPenById(onlineRoom.hostProfile.penId, onlineRoom.hostProfile.customPenColors);
@@ -1096,6 +1231,11 @@ export default function App() {
         ? getPenById(onlineRoom.guestProfile.penId, onlineRoom.guestProfile.customPenColors)
         : getPenById('red_ballpoint');
       const allowInitialControls = onlineRoom.status === 'playing' && onlineRoom.phase === 'aiming';
+      const effectiveStageId: DeskStageId = onlineRoom.isRanked
+        ? 'classic'
+        : onlineFriendlyConfig.stageId;
+      const effectiveClasses = !onlineRoom.isRanked && onlineFriendlyConfig.penClassesEnabled;
+      const stageSpec = getDeskStageById(effectiveStageId);
       const initialRoundConfig: RoundLoadConfig = {
         p1Skin,
         p2Skin,
@@ -1105,12 +1245,16 @@ export default function App() {
         activeTurn: onlineRoom.turn,
         canLocalControlP1: allowInitialControls && onlineSlot === 'p1',
         canLocalControlP2: allowInitialControls && onlineSlot === 'p2',
+        stageId: effectiveStageId,
+        penClassesEnabled: effectiveClasses,
       };
       return {
         mode: 'online' as GameMode,
         isRanked: Boolean(onlineRoom.isRanked),
         format: onlineRoom.format,
         roomCode: onlineRoom.roomCode,
+        stageName: stageSpec.name,
+        penClassesEnabled: effectiveClasses,
         opponentUid: onlineSlot === 'p1' ? onlineRoom.guestId : onlineRoom.hostId,
         p1Name: onlineRoom.hostProfile.displayName,
         p2Name: onlineRoom.guestProfile?.displayName ?? 'Challenger',
@@ -1131,6 +1275,7 @@ export default function App() {
     if (localMatch && (shellState === 'playing' || shellState === 'paused' || shellState === 'gameover')) {
       const p1Skin = getPenById(profile.selectedPenId, profile.customPenColors);
       const p2Skin = getPenById(localMatch.p2PenId);
+      const stageSpec = getDeskStageById(localMatch.stageId);
       const initialRoundConfig: RoundLoadConfig = {
         p1Skin,
         p2Skin,
@@ -1140,12 +1285,16 @@ export default function App() {
         activeTurn: localMatch.activeTurn,
         canLocalControlP1: true,
         canLocalControlP2: localMatch.mode === 'local',
+        stageId: localMatch.stageId,
+        penClassesEnabled: localMatch.penClassesEnabled,
       };
       return {
         mode: localMatch.mode as GameMode,
         isRanked: false,
         format: localMatch.format,
         roomCode: undefined,
+        stageName: stageSpec.name,
+        penClassesEnabled: localMatch.penClassesEnabled,
         opponentUid: null,
         p1Name: profile.displayName,
         p2Name: localMatch.p2Name,
@@ -1164,7 +1313,7 @@ export default function App() {
     }
 
     return null;
-  }, [localMatch, onlineRoom, onlineSlot, profile, shellState]);
+  }, [localMatch, onlineFriendlyConfig, onlineRoom, onlineSlot, profile, shellState]);
 
   const handleSendEmoji = (emoji: string) => {
     if (onlineRoom) {
@@ -1182,6 +1331,8 @@ export default function App() {
         <MainMenu
           profile={profile}
           globalRankPosition={globalRankPosition}
+          friendlyConfig={friendlyConfig}
+          onChangeFriendlyConfig={setFriendlyConfig}
           onChangeDisplayName={handleSaveUsername}
           onPlayOnline={() => {
             setLobbyError(null);
@@ -1202,6 +1353,8 @@ export default function App() {
           profile={profile}
           globalRankPosition={globalRankPosition}
           initialRoomCode={inviteCodeFromUrl}
+          friendlyConfig={friendlyConfig}
+          onChangeFriendlyConfig={setFriendlyConfig}
           matchmakingStatus={matchmakingStatus}
           onChangeDisplayName={handleSaveUsername}
           onSignInGoogle={handleSignInGoogle}
@@ -1227,6 +1380,7 @@ export default function App() {
         <WaitingRoom
           room={onlineRoom}
           localSlot={onlineSlot}
+          friendlyConfig={onlineFriendlyConfig}
           isFriendWithOpponent={Boolean(
             (onlineSlot === 'p1' ? onlineRoom.guestId : onlineRoom.hostId) &&
               friendIds.includes(
@@ -1269,6 +1423,10 @@ export default function App() {
           mode={activeArenaData.mode}
           format={activeArenaData.format}
           roomCode={activeArenaData.roomCode}
+          stageName={activeArenaData.stageName}
+          penClassesEnabled={activeArenaData.penClassesEnabled}
+          shotClockSeconds={activeArenaData.isRanked ? shotClockSeconds : null}
+          shotClockNotice={shotClockNotice}
           p1Name={activeArenaData.p1Name}
           p2Name={activeArenaData.p2Name}
           p1Color={activeArenaData.p1Color}
@@ -1280,7 +1438,7 @@ export default function App() {
           phase={activeArenaData.phase}
           paused={shellState === 'paused'}
           settings={settings}
-          roundBanner={roundBanner}
+          koCallout={koCallout}
           opponentDisconnected={opponentDisconnected}
           emojiBubble={emojiBubble}
           initialRoundConfig={activeArenaData.initialRoundConfig}

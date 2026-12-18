@@ -3,14 +3,17 @@ import { PenFightLogo } from './PenFightLogo';
 import { PenPreviewSvg } from './PenPreviewSvg';
 import { RankProgressCard } from './RankBadge';
 import { UsernameInlineEditor } from './UsernameInlineEditor';
+import { FriendlyStagePicker } from './FriendlyStagePicker';
 import { getPenById } from '../game/pens';
-import type { PlayerProfileData } from '../game/types';
+import type { FriendlyMatchConfig, PlayerProfileData } from '../game/types';
 
 const TITLE_BG_URL = '/src/assets/images/title_notebook_bg_1797235387915.jpg';
 
 interface Props {
   profile: PlayerProfileData;
   globalRankPosition: number | null;
+  friendlyConfig: FriendlyMatchConfig;
+  onChangeFriendlyConfig: (next: FriendlyMatchConfig) => void;
   onChangeDisplayName: (name: string) => void;
   onPlayOnline: () => void;
   onPlayLocal: () => void;
@@ -23,6 +26,8 @@ interface Props {
 export function MainMenu({
   profile,
   globalRankPosition,
+  friendlyConfig,
+  onChangeFriendlyConfig,
   onChangeDisplayName,
   onPlayOnline,
   onPlayLocal,
@@ -134,6 +139,14 @@ export function MainMenu({
                   Ranked &amp; Cross-Play
                 </span>
               </button>
+
+              {/* Practice & Local 2P Desk Stage + Optional Pen Classes */}
+              <FriendlyStagePicker
+                config={friendlyConfig}
+                compact
+                label="Practice & Local 2P Arena"
+                onChange={onChangeFriendlyConfig}
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button

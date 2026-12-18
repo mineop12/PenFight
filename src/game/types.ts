@@ -249,3 +249,58 @@ export const PROFILE_COLORS = [
 ] as const;
 
 export const QUICK_EMOJIS = ['🔥', '😂', '😱', '👏', '💪', '🎯'] as const;
+
+export type DeskStageId = 'classic' | 'eraser_bumpers' | 'ruler_alley' | 'pencil_fortress';
+
+export type DeskObstacleKind = 'eraser' | 'ruler' | 'pencil_case';
+
+export interface DeskObstacleSpec {
+  id: string;
+  kind: DeskObstacleKind;
+  x: number; // Canonical Matter.js desk space (1280x720)
+  y: number;
+  width: number;
+  height: number;
+  angle: number; // radians
+  restitution: number;
+  label: string;
+}
+
+export interface DeskStageSpec {
+  id: DeskStageId;
+  shortCode: string; // 2-char compact tag for Firestore-safe Friendly room sync
+  name: string;
+  shortName: string;
+  tagline: string;
+  obstacles: readonly DeskObstacleSpec[];
+}
+
+export type PenClassId = 'balanced' | 'agile' | 'trickster' | 'heavy';
+
+export interface PenClassProfile {
+  id: PenClassId;
+  label: string;
+  summary: string;
+  massMultiplier: number;
+  frictionAirMultiplier: number;
+  restitutionMultiplier: number;
+  speedMultiplier: number;
+  spinMultiplier: number;
+  bars: {
+    weight: number; // 1..5
+    speed: number; // 1..5
+    spin: number; // 1..5
+  };
+}
+
+export interface FriendlyMatchConfig {
+  stageId: DeskStageId;
+  penClassesEnabled: boolean;
+}
+
+export interface KoCallout {
+  headline: string;
+  subtitle: string;
+  tone: 'gold' | 'crimson' | 'emerald' | 'sky';
+}
+

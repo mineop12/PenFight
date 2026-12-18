@@ -830,6 +830,127 @@ class SoundEngine {
       osc.stop(start + 0.32);
     });
   }
+
+  public playObstacleHit(kind: 'eraser' | 'ruler' | 'pencil_case', intensity: number): void {
+    const vol = this.sfxLevel;
+    if (vol <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const clamped = Math.max(0.15, Math.min(1, intensity));
+
+    if (kind === 'eraser') {
+      // Bouncy matte rubber boing/thump
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(165 + clamped * 55, now);
+      osc.frequency.exponentialRampToValueAtTime(340 + clamped * 90, now + 0.055);
+      osc.frequency.exponentialRampToValueAtTime(135, now + 0.14);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.24 * clamped * vol, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+
+      osc.connect(gain);
+      this.route(gain, 0.35);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      return;
+    }
+
+    if (kind === 'ruler') {
+      // Crisp maple wooden clack
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(760 + clamped * 220, now);
+      osc.frequency.exponentialRampToValueAtTime(320, now + 0.055);
+
+      gain.gain.setValueAtTime(0.22 * clamped * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+      osc.connect(gain);
+      this.route(gain, 0.48);
+      osc.start(now);
+      osc.stop(now + 0.085);
+      return;
+    }
+
+    // Hollow canvas/tin pencil case thud
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(190 + clamped * 40, now);
+    osc.frequency.exponentialRampToValueAtTime(88, now + 0.09);
+
+    gain.gain.setValueAtTime(0.24 * clamped * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+
+    osc.connect(gain);
+    this.route(gain, 0.4);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playKoSlowMoImpact(): void {
+    const vol = this.sfxLevel;
+    if (vol <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    // Deep dramatic bass swell + crisp shimmer chord
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(132, now);
+    sub.frequency.exponentialRampToValueAtTime(46, now + 0.42);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.26 * vol, now + 0.02);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    sub.connect(subGain);
+    this.route(subGain, 0.5);
+    sub.start(now);
+    sub.stop(now + 0.48);
+
+    const bell = ctx.createOscillator();
+    const bellGain = ctx.createGain();
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(880, now + 0.03);
+    bell.frequency.exponentialRampToValueAtTime(1318.5, now + 0.22);
+    bellGain.gain.setValueAtTime(0.001, now + 0.03);
+    bellGain.gain.linearRampToValueAtTime(0.14 * vol, now + 0.055);
+    bellGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    bell.connect(bellGain);
+    this.route(bellGain, 0.7);
+    bell.start(now + 0.03);
+    bell.stop(now + 0.44);
+  }
+
+  public playShotClockTick(urgent: boolean): void {
+    const vol = this.sfxLevel;
+    if (vol <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(urgent ? 1040 : 780, now);
+    osc.frequency.exponentialRampToValueAtTime(urgent ? 880 : 660, now + 0.04);
+
+    gain.gain.setValueAtTime((urgent ? 0.14 : 0.08) * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+
+    osc.connect(gain);
+    this.route(gain, 0.2);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
 }
 
 export const soundEngine = new SoundEngine();
+

@@ -31,9 +31,20 @@ import {
   buildClassroom3D,
   type Classroom3DEnvironment,
 } from './classroom3DBuilder';
+import {
+  buildStageObstacles3D,
+  type StageObstacles3DBundle,
+} from './stageObstacles3D';
+import {
+  getDeskStageById,
+  getEffectivePenPhysics,
+  type EffectivePenPhysics,
+} from './stages';
 import { soundEngine, type PenSoundStyle } from './sound';
 import type {
   CameraViewMode,
+  DeskObstacleKind,
+  DeskStageId,
   FlickImpulse,
   GraphicsQuality,
   PenPhysicsState,
@@ -59,7 +70,9 @@ export interface SceneCallbacks {
     p1Off: boolean;
     p2Off: boolean;
     collisionsThisTurn: number;
+    obstacleHitsThisTurn: number;
     hardestFlickPower: number;
+    shotAbsSpin: number;
     shotSlot: PlayerSlot | null;
     shotSeq: number;
   }) => void;
@@ -76,12 +89,15 @@ export interface RoundLoadConfig {
   activeTurn: PlayerSlot;
   canLocalControlP1: boolean;
   canLocalControlP2: boolean;
+  stageId?: DeskStageId;
+  penClassesEnabled?: boolean;
 }
 
 interface Pen3DActor {
   slot: PlayerSlot;
   style: PenSoundStyle;
   accentColorHex: number;
+  physics: EffectivePenPhysics;
   body: Matter.Body;
   rig: Pen3DRig;
   rollAngle: number;
@@ -196,6 +212,12 @@ export class PenFight3DScene {
   // Matter.js deterministic 60Hz engine (zero gravity top-down desk plane)
   private engine: Matter.Engine;
   private pens: Record<PlayerSlot, Pen3DActor | null> = { p1: null, p2: null };
+  private currentStageId: DeskStageId = 'classic';
+  private penClassesEnabled = false;
+  private obstacleBodies: Matter.Body[] = [];
+  private obstacleKindByBodyId = new Map<number, DeskObstacleKind>();
+  private obstacleBundle: StageObstacles3DBundle | null = null;
+  private obstacleItemByBodyId = new Map<number, number>();
 
   // Turn & simulation state
   private activeTurn: PlayerSlot = 'p1';
@@ -207,11 +229,15 @@ export class PenFight3DScene {
   private settleFrames = 0;
   private turnElapsedMs = 0;
   private collisionsThisTurn = 0;
+  private obstacleHitsThisTurn = 0;
   private hardestFlickPower = 0;
+  private lastShotAbsSpin = 0;
   private physicsAccumulatorMs = 0;
 
-  // Juice
+  // Juice & KO slow-mo
   private hitstopTimer = 0;
+  private koSlowMoTimer = 0;
+  private koSlowMoDuration = 0.88;
   private shakeTrauma = 0;
   private auraPhase = 0;
 
@@ -712,7 +738,54 @@ export class PenFight3DScene {
         const isPenPair =
           (bodyA === p1.body && bodyB === p2.body) ||
           (bodyA === p2.body && bodyB === p1.body);
-        if (!isPenPair) continue;
+
+        if (!isPenPair) {
+          // Check pen vs classroom desk obstacle collision
+          const obsKindA = this.obstacleKindByBodyId.get(bodyA.id);
+          const obsKindB = this.obstacleKindByBodyId.get(bodyB.id);
+          const obsKind = obsKindA ?? obsKindB;
+          const obsBody = obsKindA ? bodyA : obsKindB ? bodyB : null;
+          const penBody = obsKindA ? bodyB : obsKindB ? bodyA : null;
+          if (!obsKind || !obsBody || !penBody) continue;
+          if (penBody !== p1.body && penBody !== p2.body) continue;
+
+          const speed = Math.hypot(penBody.velocity.x, penBody.velocity.y);
+          if (speed < 0.7) continue;
+
+          const intensity = Math.min(1, speed / 13);
+          this.obstacleHitsThisTurn += 1;
+          soundEngine.playObstacleHit(obsKind, intensity);
+          const support = pair.collision.supports?.[0];
+          const cx = support ? support.x : penBody.position.x;
+          const cy = support ? support.y : penBody.position.y;
+          const wx = toWorldX(cx);
+          const wz = toWorldZ(cy);
+
+          const sparkColor =
+            obsKind === 'eraser' ? 0xf9a8d4 : obsKind === 'ruler' ? 0xfde68a : 0x93c5fd;
+          this.spawnBurst3D(wx, PEN_RADIUS_3D * 1.1, wz, Math.round(7 + intensity * 10), sparkColor);
+          this.spawnPuffBurst3D(
+            wx,
+            PEN_RADIUS_3D * 0.85,
+            wz,
+            Math.round(3 + intensity * 4),
+            sparkColor,
+            0.48 + intensity * 0.28,
+            0.56 + intensity * 0.24
+          );
+
+          const itemIdx = this.obstacleItemByBodyId.get(obsBody.id);
+          if (itemIdx !== undefined && this.obstacleBundle?.items[itemIdx]) {
+            this.obstacleBundle.items[itemIdx].hitScalePulse = Math.max(
+              this.obstacleBundle.items[itemIdx].hitScalePulse,
+              0.55 + intensity * 0.45
+            );
+          }
+          if (intensity > 0.4) {
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.14 + intensity * 0.22);
+          }
+          continue;
+        }
 
         const rvx = bodyA.velocity.x - bodyB.velocity.x;
         const rvy = bodyA.velocity.y - bodyB.velocity.y;
@@ -833,7 +906,7 @@ export class PenFight3DScene {
     this.keyLight.shadow.radius = quality === 'high' ? 3 : 2;
     this.renderer.shadowMap.needsUpdate = true;
 
-    // Update pen shadow casting live when toggled mid-match
+    // Update pen & stage obstacle shadow casting live when toggled mid-match
     (['p1', 'p2'] as PlayerSlot[]).forEach((slot) => {
       const pen = this.pens[slot];
       if (!pen) return;
@@ -843,6 +916,7 @@ export class PenFight3DScene {
         }
       });
     });
+    this.obstacleBundle?.setCastShadow(enableShadows);
 
     // 3. Lighting & atmosphere tiering
     this.scene.environmentIntensity =
@@ -935,9 +1009,15 @@ export class PenFight3DScene {
     this.settleFrames = 0;
     this.turnElapsedMs = 0;
     this.collisionsThisTurn = 0;
+    this.obstacleHitsThisTurn = 0;
     this.hardestFlickPower = 0;
+    this.lastShotAbsSpin = 0;
     this.hitstopTimer = 0;
+    this.koSlowMoTimer = 0;
     this.shakeTrauma = 0;
+
+    this.penClassesEnabled = Boolean(cfg.penClassesEnabled);
+    this.loadStageObstacles(cfg.stageId ?? 'classic');
 
     this.activeTurn = cfg.activeTurn;
     this.canControl.p1 = cfg.canLocalControlP1;
@@ -1038,7 +1118,10 @@ export class PenFight3DScene {
     this.settleFrames = 0;
     this.turnElapsedMs = 0;
     this.collisionsThisTurn = 0;
+    this.obstacleHitsThisTurn = 0;
     this.hardestFlickPower = Math.round(impulse.power * 100);
+    this.lastShotAbsSpin = Math.abs(impulse.spin);
+    this.koSlowMoTimer = 0;
 
     soundEngine.playFlick(impulse.power, actor.style);
     this.triggerHaptic(Math.round(10 + impulse.power * 14));
@@ -1096,6 +1179,7 @@ export class PenFight3DScene {
     dom.removeEventListener('contextmenu', this.onContextMenuBound);
 
     this.clearPens();
+    this.clearStageObstacles();
     this.classroom.dispose();
 
     this.auraGeos.forEach((g) => g.dispose());
@@ -1134,9 +1218,12 @@ export class PenFight3DScene {
   }
 
   private applySphericalCameraPose(shakeX: number, shakeY: number): void {
-    const horiz = Math.cos(this.camPitchCurrent) * this.camDistCurrent;
+    const koFrac =
+      this.koSlowMoTimer > 0 ? Math.sin(Math.min(1, this.koSlowMoTimer / this.koSlowMoDuration) * Math.PI) : 0;
+    const dist = this.camDistCurrent * (1 - koFrac * 0.085);
+    const horiz = Math.cos(this.camPitchCurrent) * dist;
     const cx = this.camLookCurrent.x + Math.sin(this.camAzCurrent) * horiz;
-    const cy = this.camLookCurrent.y + Math.sin(this.camPitchCurrent) * this.camDistCurrent;
+    const cy = this.camLookCurrent.y + Math.sin(this.camPitchCurrent) * dist;
     const cz = this.camLookCurrent.z + Math.cos(this.camAzCurrent) * horiz;
     this.camera.position.set(cx + shakeX, cy + shakeY, cz);
     this.camera.lookAt(this.camLookCurrent);
@@ -1247,13 +1334,14 @@ export class PenFight3DScene {
     accentColor: string,
     state: PenPhysicsState
   ): Pen3DActor {
+    const physics = getEffectivePenPhysics(skin.id, this.penClassesEnabled);
     const body = Matter.Bodies.rectangle(state.x, state.y, PEN_LENGTH, PEN_THICKNESS, {
       chamfer: { radius: 8 },
-      frictionAir: PEN_FRICTION_AIR,
+      frictionAir: physics.frictionAir,
       friction: 0.25,
       frictionStatic: 0.4,
-      restitution: PEN_RESTITUTION,
-      mass: PEN_MASS,
+      restitution: physics.restitution,
+      mass: physics.mass,
       slop: 0.02,
       label: `pen_${slot}`,
     });
@@ -1273,6 +1361,7 @@ export class PenFight3DScene {
       slot,
       style: skin.style,
       accentColorHex,
+      physics,
       body,
       rig,
       rollAngle: 0,
@@ -1294,6 +1383,51 @@ export class PenFight3DScene {
       bouncedFloor: false,
       hitFlashTimer: 0,
     };
+  }
+
+  private clearStageObstacles(): void {
+    for (const body of this.obstacleBodies) {
+      Matter.Composite.remove(this.engine.world, body);
+    }
+    this.obstacleBodies = [];
+    this.obstacleKindByBodyId.clear();
+    this.obstacleItemByBodyId.clear();
+    if (this.obstacleBundle) {
+      this.scene.remove(this.obstacleBundle.group);
+      this.obstacleBundle.dispose();
+      this.obstacleBundle = null;
+    }
+  }
+
+  private loadStageObstacles(stageId: DeskStageId): void {
+    if (this.currentStageId === stageId && (stageId === 'classic' || this.obstacleBundle)) {
+      return;
+    }
+    this.clearStageObstacles();
+    this.currentStageId = stageId;
+
+    const stage = getDeskStageById(stageId);
+    if (stage.obstacles.length === 0) return;
+
+    const castShadow = !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    const bundle = buildStageObstacles3D(stage.obstacles, castShadow);
+    this.obstacleBundle = bundle;
+    this.scene.add(bundle.group);
+
+    stage.obstacles.forEach((spec, idx) => {
+      const body = Matter.Bodies.rectangle(spec.x, spec.y, spec.width, spec.height, {
+        isStatic: true,
+        angle: spec.angle,
+        chamfer: { radius: spec.kind === 'eraser' ? 8 : 4 },
+        restitution: spec.restitution,
+        friction: 0.18,
+        label: `obstacle_${spec.id}`,
+      });
+      Matter.Composite.add(this.engine.world, body);
+      this.obstacleBodies.push(body);
+      this.obstacleKindByBodyId.set(body.id, spec.kind);
+      this.obstacleItemByBodyId.set(body.id, idx);
+    });
   }
 
   private clearPens(): void {
@@ -1394,6 +1528,8 @@ export class PenFight3DScene {
       dragX: releaseX,
       dragY: releaseY,
       sensitivity: this.settings.dragSensitivity,
+      speedMultiplier: pen.physics.speedMultiplier,
+      spinMultiplier: pen.physics.spinMultiplier,
     });
 
     if (!impulse) return;
@@ -1528,19 +1664,40 @@ export class PenFight3DScene {
     }
     this.applySphericalCameraPose(shakeX, shakeY);
 
-    // 2. Step 3D sparks, glowing puff/trail particles, floating sunlight dust motes & impact shockwave ring
-    this.updateSparks(dt);
-    this.updatePuffs(dt);
+    // 2. Compute KO slow-motion time dilation (~0.88s dramatic edge drop easing smoothly back to 1.0)
+    let simTimeScale = 1;
+    if (this.koSlowMoTimer > 0) {
+      this.koSlowMoTimer = Math.max(0, this.koSlowMoTimer - dt);
+      const remainingFrac = this.koSlowMoTimer / this.koSlowMoDuration;
+      // Hold crisp 0.28x slow-mo for the impact beat, then ease cleanly back to 1.0
+      simTimeScale = remainingFrac > 0.3 ? 0.28 : 0.28 + (1 - remainingFrac / 0.3) * 0.72;
+    }
+    const simDt = dt * simTimeScale;
+
+    // Step 3D sparks, glowing puff/trail particles, obstacle bounce pulses, sunlight dust & shockwave
+    this.updateSparks(simDt);
+    this.updatePuffs(simDt);
     this.updateAtmosphereAndShockwave(dt);
+    if (this.obstacleBundle) {
+      for (const item of this.obstacleBundle.items) {
+        if (item.hitScalePulse > 0) {
+          item.hitScalePulse = Math.max(0, item.hitScalePulse - dt * 5.2);
+          const bounce = 1 + Math.sin(item.hitScalePulse * Math.PI) * 0.08 * item.hitScalePulse;
+          item.root.scale.set(bounce, 1 / Math.sqrt(bounce), bounce);
+        } else if (item.root.scale.x !== 1) {
+          item.root.scale.set(1, 1, 1);
+        }
+      }
+    }
 
     // 3. Step deterministic Matter.js physics & turn resolution
     if (!this.isPausedSim) {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
-        this.syncVisuals(dt);
+        this.syncVisuals(simDt);
       } else {
         this.physicsAccumulatorMs = Math.min(
-          this.physicsAccumulatorMs + dt * 1000,
+          this.physicsAccumulatorMs + simDt * 1000,
           FIXED_PHYSICS_STEP_MS * 4
         );
         while (this.physicsAccumulatorMs >= FIXED_PHYSICS_STEP_MS) {
@@ -1548,10 +1705,10 @@ export class PenFight3DScene {
           this.physicsAccumulatorMs -= FIXED_PHYSICS_STEP_MS;
         }
 
-        this.syncVisuals(dt);
+        this.syncVisuals(simDt);
         this.updateActiveAura();
         this.updateAimGuide3D();
-        this.checkTurnResolution(dt);
+        this.checkTurnResolution(simDt);
       }
     }
 
@@ -1598,11 +1755,13 @@ export class PenFight3DScene {
           Matter.Body.setAngularVelocity(actor.body, 0);
 
           soundEngine.playKnockoutFall();
+          soundEngine.playKoSlowMoImpact();
+          this.koSlowMoTimer = this.koSlowMoDuration;
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.52);
-          this.spawnBurst3D(actor.fallX, 0.14, actor.fallZ, 18, 0xf59e0b);
-          this.spawnBurst3D(actor.fallX, 0.16, actor.fallZ, 10, actor.accentColorHex);
-          this.spawnPuffBurst3D(actor.fallX, 0.14, actor.fallZ, 8, 0xfef08a, 0.65, 0.72);
-          this.spawnShockwave(actor.fallX, actor.fallZ, 0.9);
+          this.spawnBurst3D(actor.fallX, 0.14, actor.fallZ, 22, 0xf59e0b);
+          this.spawnBurst3D(actor.fallX, 0.16, actor.fallZ, 12, actor.accentColorHex);
+          this.spawnPuffBurst3D(actor.fallX, 0.14, actor.fallZ, 10, 0xfef08a, 0.72, 0.78);
+          this.spawnShockwave(actor.fallX, actor.fallZ, 0.95);
         }
       }
     });
@@ -1642,13 +1801,16 @@ export class PenFight3DScene {
       this.isResolving = false;
       this.resolvingSlot = null;
       this.resolvingSeq = 0;
+      this.koSlowMoTimer = 0;
       soundEngine.updateDeskSlide(0);
       this.callbacks.onTurnSettled({
         penStates: this.getCurrentPenStates(),
         p1Off: p1.fellOff,
         p2Off: p2.fellOff,
         collisionsThisTurn: this.collisionsThisTurn,
+        obstacleHitsThisTurn: this.obstacleHitsThisTurn,
         hardestFlickPower: this.hardestFlickPower,
+        shotAbsSpin: this.lastShotAbsSpin,
         shotSlot,
         shotSeq,
       });
@@ -1862,6 +2024,8 @@ export class PenFight3DScene {
       dragX: this.dragX,
       dragY: this.dragY,
       sensitivity: this.settings.dragSensitivity,
+      speedMultiplier: actor.physics.speedMultiplier,
+      spinMultiplier: actor.physics.spinMultiplier,
     });
 
     const rawDx = this.grabX - this.dragX;

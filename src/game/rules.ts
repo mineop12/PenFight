@@ -1,4 +1,11 @@
-import type { FlickImpulse, MatchFormat, PenPhysicsState, PlayerSlot, RoomState } from './types';
+import type {
+  DeskObstacleSpec,
+  FlickImpulse,
+  MatchFormat,
+  PenPhysicsState,
+  PlayerSlot,
+  RoomState,
+} from './types';
 
 // Canonical virtual arena coordinates (16:9 letterboxed/fitted cleanly across desktop & mobile)
 export const ARENA_WIDTH = 1280;
@@ -125,8 +132,19 @@ export function computeFlickImpulse(params: {
   dragX: number;
   dragY: number;
   sensitivity?: number;
+  speedMultiplier?: number;
+  spinMultiplier?: number;
 }): FlickImpulse | null {
-  const { pen, grabX, grabY, dragX, dragY, sensitivity = 1 } = params;
+  const {
+    pen,
+    grabX,
+    grabY,
+    dragX,
+    dragY,
+    sensitivity = 1,
+    speedMultiplier = 1,
+    spinMultiplier = 1,
+  } = params;
 
   // Pull back vector -> launch direction is opposite of drag vector
   const rawDx = grabX - dragX;
@@ -140,7 +158,8 @@ export function computeFlickImpulse(params: {
   const scaledDist = Math.min(rawDist * sensitivity, MAX_DRAG_DISTANCE);
   const normalizedPower = Math.max(0, Math.min(1, (scaledDist - MIN_DRAG_DISTANCE) / (MAX_DRAG_DISTANCE - MIN_DRAG_DISTANCE)));
   // Smooth ease-out curve for delicate taps up to controlled full-power flicks
-  const speed = MIN_FLICK_SPEED + Math.pow(normalizedPower, 1.15) * (MAX_FLICK_SPEED - MIN_FLICK_SPEED);
+  const baseSpeed = MIN_FLICK_SPEED + Math.pow(normalizedPower, 1.15) * (MAX_FLICK_SPEED - MIN_FLICK_SPEED);
+  const speed = baseSpeed * speedMultiplier;
 
   const dirX = rawDx / rawDist;
   const dirY = rawDy / rawDist;
@@ -160,9 +179,10 @@ export function computeFlickImpulse(params: {
   // 2D cross product r x F gives realistic rotational torque
   const cross = clampedHitX * dirY - clampedHitY * dirX;
   const normalizedLever = cross / (PEN_LENGTH * 0.5); // -1..1
+  const maxSpin = MAX_FLICK_SPIN * Math.max(1, spinMultiplier);
   const spin = Math.max(
-    -MAX_FLICK_SPIN,
-    Math.min(MAX_FLICK_SPIN, normalizedLever * normalizedPower * MAX_FLICK_SPIN * 0.95)
+    -maxSpin,
+    Math.min(maxSpin, normalizedLever * normalizedPower * MAX_FLICK_SPIN * 0.95 * spinMultiplier)
   );
 
   return {
@@ -260,8 +280,8 @@ export function validateOnlineTurnMove(
   if (
     !Number.isFinite(impulse.vx) ||
     !Number.isFinite(impulse.vy) ||
-    Math.hypot(impulse.vx, impulse.vy) > MAX_FLICK_SPEED + 2 ||
-    Math.abs(impulse.spin) > MAX_FLICK_SPIN + 0.2
+    Math.hypot(impulse.vx, impulse.vy) > MAX_FLICK_SPEED * 1.2 + 2 ||
+    Math.abs(impulse.spin) > MAX_FLICK_SPIN * 1.45 + 0.2
   ) {
     return { valid: false, reason: 'Flick impulse is out of valid bounds.' };
   }
@@ -332,7 +352,8 @@ export function shouldCommitOnlineTurnSettlement(params: {
 export function computeCpuShot(
   cpuPen: PenPhysicsState,
   targetPen: PenPhysicsState,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  obstacles: readonly DeskObstacleSpec[] = []
 ): FlickImpulse {
   const dx = targetPen.x - cpuPen.x;
   const dy = targetPen.y - cpuPen.y;
@@ -383,6 +404,26 @@ export function computeCpuShot(
     // deliver enough speed to reach target + shove them past their nearest edge.
     const desiredTravel = dist + Math.min(260, nearestEdge.dist * 0.95 + 85);
     targetSpeed = desiredTravel * PEN_FRICTION_AIR;
+  }
+
+  // If a classroom desk obstacle sits directly between CPU and target, steer around its clearer flank
+  if (obstacles.length > 0) {
+    const segDx = aimX - cpuPen.x;
+    const segDy = aimY - cpuPen.y;
+    const segLenSq = Math.max(1, segDx * segDx + segDy * segDy);
+    for (const obs of obstacles) {
+      const t = Math.max(0.08, Math.min(0.92, ((obs.x - cpuPen.x) * segDx + (obs.y - cpuPen.y) * segDy) / segLenSq));
+      const projX = cpuPen.x + segDx * t;
+      const projY = cpuPen.y + segDy * t;
+      const clearance = Math.max(obs.width, obs.height) * 0.52 + 24;
+      const dObs = Math.hypot(obs.x - projX, obs.y - projY);
+      if (dObs < clearance) {
+        const sideCross = segDx * (obs.y - cpuPen.y) - segDy * (obs.x - cpuPen.x);
+        const steerSign = sideCross >= 0 ? -1 : 1;
+        baseAngle += steerSign * 0.42;
+        break;
+      }
+    }
   }
 
   const angleError = (rng() - 0.5) * jitterRad;

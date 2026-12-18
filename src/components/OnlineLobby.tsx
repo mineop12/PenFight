@@ -15,9 +15,10 @@ import type { User } from 'firebase/auth';
 import { isFirebaseConfigured } from '../firebase/config';
 import { getActiveTransportName } from '../multiplayer/roomService';
 import type { MatchmakingStatusUpdate } from '../multiplayer/rankedService';
-import type { PlayerProfileData } from '../game/types';
+import type { FriendlyMatchConfig, PlayerProfileData } from '../game/types';
 import { RankEmblemSvg, RankProgressCard } from './RankBadge';
 import { UsernameInlineEditor } from './UsernameInlineEditor';
+import { FriendlyStagePicker } from './FriendlyStagePicker';
 import { getRankProgress } from '../game/ranks';
 
 interface Props {
@@ -26,6 +27,8 @@ interface Props {
   profile: PlayerProfileData;
   globalRankPosition: number | null;
   initialRoomCode?: string;
+  friendlyConfig: FriendlyMatchConfig;
+  onChangeFriendlyConfig: (next: FriendlyMatchConfig) => void;
   matchmakingStatus: MatchmakingStatusUpdate | null;
   onChangeDisplayName: (name: string) => void;
   onSignInGoogle: () => Promise<void>;
@@ -46,6 +49,8 @@ export function OnlineLobby({
   profile,
   globalRankPosition,
   initialRoomCode = '',
+  friendlyConfig,
+  onChangeFriendlyConfig,
   matchmakingStatus,
   onChangeDisplayName,
   onSignInGoogle,
@@ -237,7 +242,7 @@ export function OnlineLobby({
                         <span>Ranked Matchmaking</span>
                       </h2>
                       <p className="text-xs text-[#5a4d41] mt-0.5">
-                        Prioritizes rivals near your rank ({myRank.fullLabel}). Earn Rank XP for wins &amp; knockouts!
+                        Prioritizes rivals near your rank ({myRank.fullLabel}). Classic Clean Desk · Equal Physics · 20s Turn Shot Clock.
                       </p>
                     </div>
                     <span className="shrink-0 text-[11px] font-bold px-2 py-0.5 rounded bg-[#dbeafe] text-[#1e40af] border border-[#93c5fd]">
@@ -302,6 +307,14 @@ export function OnlineLobby({
                       Unranked · Friendly
                     </span>
                   </div>
+
+                  <FriendlyStagePicker
+                    config={friendlyConfig}
+                    disabled={busy || isSearching}
+                    compact
+                    label="Host Desk Stage & Pen Classes"
+                    onChange={onChangeFriendlyConfig}
+                  />
 
                   <button
                     type="button"

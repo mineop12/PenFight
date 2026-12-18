@@ -15,11 +15,13 @@ import {
 import { PenPreviewSvg } from './PenPreviewSvg';
 import { RankBadge } from './RankBadge';
 import { getPenById } from '../game/pens';
-import type { PlayerSlot, RoomState } from '../game/types';
+import { getDeskStageById } from '../game/stages';
+import type { FriendlyMatchConfig, PlayerSlot, RoomState } from '../game/types';
 
 interface Props {
   room: RoomState;
   localSlot: PlayerSlot;
+  friendlyConfig: FriendlyMatchConfig;
   isFriendWithOpponent?: boolean;
   onAddFriend?: (uid: string) => Promise<void>;
   onToggleReady: () => Promise<void>;
@@ -32,6 +34,7 @@ interface Props {
 export function WaitingRoom({
   room,
   localSlot,
+  friendlyConfig,
   isFriendWithOpponent = false,
   onAddFriend,
   onToggleReady,
@@ -43,7 +46,16 @@ export function WaitingRoom({
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const [addingFriend, setAddingFriend] = useState(false);
 
-  const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${room.roomCode}`;
+  const stageSpec = getDeskStageById(room.isRanked ? 'classic' : friendlyConfig.stageId);
+  const classesActive = !room.isRanked && friendlyConfig.penClassesEnabled;
+  const inviteParams = new URLSearchParams({ room: room.roomCode });
+  if (!room.isRanked && friendlyConfig.stageId !== 'classic') {
+    inviteParams.set('stage', friendlyConfig.stageId);
+  }
+  if (classesActive) {
+    inviteParams.set('classes', '1');
+  }
+  const inviteUrl = `${window.location.origin}${window.location.pathname}?${inviteParams.toString()}`;
   const isHost = localSlot === 'p1';
   const myProfile = isHost ? room.hostProfile : room.guestProfile;
   const bothPresent = Boolean(room.guestProfile && room.guestId);
@@ -124,7 +136,12 @@ export function WaitingRoom({
               </span>
             </div>
             <p className="text-xs font-medium text-[#6b5c4d] mt-0.5">
-              {formatLabel} · Cross-play ready (Mobile &amp; PC)
+              {formatLabel} · {stageSpec.name} ·{' '}
+              {room.isRanked
+                ? 'Equal Physics · 20s Shot Clock'
+                : classesActive
+                ? 'Pen Classes ON'
+                : 'Equal Physics'}
             </p>
           </div>
           <button
